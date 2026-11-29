@@ -18,8 +18,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { REFRESH_MS } from "../src/epaper.ts";
-import { assertNoPanelFaults, boot } from "./helpers.ts";
+import { RAM_BYTES, REFRESH_MS } from "../src/epaper.ts";
+import { assertNoPanelFaults, boot, count, waitForFirstImages } from "./helpers.ts";
 
 // What Waveshare's own driver sends for one full update: init() then
 // display() in RaspberryPi_JetsonNano/python/lib/waveshare_epd/epd13in3k.py
@@ -76,4 +76,69 @@ test("a panel stuck busy makes the firmware give up after 30 s and reboot", () =
   emu.waitFor("the stuck panel to be switched off", () => !emu.board.panels[1].powered, 1_000);
   emu.waitFor("a watchdog reset", () => emu.reboots >= 1, 60_000);
   emu.waitForSerial("Rebooted due to watchdog timeout!", 15_000, at);
+});
+
+/** The last `shown` message the board sent. */
+function lastShown(emu: ReturnType<typeof boot>) {
+  return emu.server.sockets
+    .at(-1)
+    ?.received.filter((m) => m.startsWith("shown "))
+    .at(-1);
+}
+
+test("BUSY rising a moment after an update starts isn't taken for the end of it", () => {
+  // Ten times the usual: later than the 1 ms GxEPD2 allows, and BUSY read
+  // straight after a command is low for a good while
+  const emu = boot();
+  for (const panel of emu.board.panels) {
+    panel.busyRiseMs = 5;
+  }
+  waitForFirstImages(emu);
+  assert.deepEqual(
+    emu.displays.map((d) => d.screen),
+    [1, 2, 3],
+  );
+  assert.equal(count(emu, "didn't draw its image"), 0);
+  assertNoPanelFaults(emu);
+});
+
+test("a panel that misses an update is drawn again at once, with a full update", () => {
+  const emu = boot();
+  const at = waitForFirstImages(emu);
+  const before = emu.displays.length;
+  emu.board.panels[1].missUpdates = 1;
+  const image = new Uint8Array(RAM_BYTES).fill(0x0f);
+  emu.server.setImageBody(2, "missed-once", image);
+  emu.waitFor("screen 2 drawn", () => emu.displays.length > before, 60_000);
+  const display = emu.displays.at(-1);
+  assert.equal(display?.screen, 2);
+  assert.deepEqual(display.frame, image);
+  assert.equal(display.updateControl, 0xf7);
+  emu.waitForSerial("BUSY never went high: the panel didn't start the update", 1_000, at);
+  emu.waitFor("the shown message", () => lastShown(emu)?.includes("missed-once") ?? false, 10_000);
+  assertNoPanelFaults(emu);
+});
+
+test("a panel that doesn't respond isn't reported as showing its image, and is drawn once it does", () => {
+  const emu = boot();
+  waitForFirstImages(emu);
+  const panel = emu.board.panels[1];
+  panel.unresponsive = true;
+  const before = emu.displays.length;
+  const image = new Uint8Array(RAM_BYTES).fill(0x33);
+  const changed = emu.serial.length;
+  emu.server.setImageBody(2, "unplugged", image);
+  emu.waitForSerial("Screen 2 didn't draw its image again, will retry", 60_000, changed);
+  // Tried again 15 s later, and still not reported shown, nor a reason to reboot
+  emu.run(40_000);
+  assert.ok(count(emu, "Screen 2 didn't draw its image again") >= 2, "tried again");
+  assert.equal(emu.displays.length, before);
+  assert.ok(!(lastShown(emu)?.includes("unplugged") ?? false), "not reported shown");
+  assert.equal(emu.reboots, 0);
+
+  panel.unresponsive = false;
+  emu.waitFor("screen 2 drawn", () => emu.displays.length > before, 60_000);
+  assert.deepEqual(emu.displays.at(-1)?.frame, image);
+  emu.waitFor("the shown message", () => lastShown(emu)?.includes("unplugged") ?? false, 10_000);
+  assertNoPanelFaults(emu);
 });

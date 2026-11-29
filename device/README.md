@@ -115,9 +115,19 @@ so the board keeps what each panel shows, packed as runs of pixels
 (`src/shown_images.cpp`): a screen of hymn numbers packs to a few KB, and
 all three get at most 20 KB of RAM, which leaves TLS the spare heap it needs. An image that doesn't fit is let go and
 that panel's next update is a full one. So is the first update after a boot
-or after the server turns the option on, every fifth update (to clear any
-ghosting), and the nightly `redraw`, which also starts that count again. Older
-firmware ignores the option.
+or after the server turns the option on, and the nightly `redraw`. To clear
+any ghosting, every fifth round of updates (one per change of the lines) is
+full: the count is one for all three panels, so the panels that round changes
+flash together, and the ones it doesn't change stay as they are. A redraw
+starts that count again. Older firmware ignores the option.
+
+The board checks that a panel really drew: the controller raises BUSY a
+moment after the update's command, and a panel that isn't connected never
+does, so the board waits up to 100 ms for BUSY to go high before waiting for it to
+go low. A panel that didn't draw (BUSY never went high, or went low far too
+soon) gets a second try at once, after 100 ms without power, with a full
+update. If that fails too, the board doesn't report that screen as showing
+the new image and tries again 15 seconds later.
 
 The upgrade request carries the same query string as every other request
 (`device_id`, `saved_state_writes`, `watchdog_caused_reboot`,

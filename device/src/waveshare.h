@@ -29,6 +29,18 @@
 #include "spi.h"
 #include "utils.h"
 
+// How a panel update went
+enum class PanelUpdate : uint8_t
+{
+    // The panel ran the update
+    DRAWN,
+    // displayPartial only: the old image doesn't unpack, so nothing was sent
+    NO_OLD_IMAGE,
+    // The panel never started the update, or ended it far too soon to have
+    // drawn anything (it isn't connected, or it missed a command)
+    NO_RESPONSE,
+};
+
 class Waveshare13K
 {
   public:
@@ -48,28 +60,31 @@ class Waveshare13K
 
     void init();
     void shutdown();
-    void turnOnDisplay();
 
-    void display(const std::array<uint8_t, 81600> &buffer);
+    // A full update to `buffer`: DRAWN, or NO_RESPONSE. Call init() first.
+    PanelUpdate display(const std::array<uint8_t, 81600> &buffer);
 
     /**
      * A partial update to `buffer` from `old_packed` (see shown_images.h),
      * which must be what the panel shows: only the pixels that differ are
-     * driven, in about a second and without flashing. False, having drawn
-     * nothing, if `old_packed` isn't an image; then the caller does a full
-     * update. Call init() first, as for display().
+     * driven, in about a second and without flashing. NO_OLD_IMAGE, having
+     * drawn nothing, if `old_packed` isn't an image; then the caller does a
+     * full update. Call init() first, as for display().
      */
-    bool displayPartial(const std::vector<uint8_t> &old_packed, const std::array<uint8_t, 81600> &buffer);
+    PanelUpdate displayPartial(const std::vector<uint8_t> &old_packed, const std::array<uint8_t, 81600> &buffer);
 
   private:
     void setRamCounters();
     void loadPartialWaveform();
+    PanelUpdate turnOnDisplay(uint8_t update_control, uint32_t min_busy_ms);
 
     void sendCommand(uint8_t command);
     void sendData(uint8_t data);
     void sendData(const uint8_t *data, size_t len);
 
     void waitUntilIdle();
+    bool waitForBusy();
+    PanelUpdate waitForUpdate(uint32_t min_busy_ms);
 
     void hardwareReset();
     void softwareReset();

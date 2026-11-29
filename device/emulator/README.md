@@ -48,7 +48,7 @@ faster than real time.
 | `pio-bus.test.ts`       | The same first loop over the real PIO/DMA gSPI driver instead of the fast path                                                                                                                                                                                                                                                                                                                      |
 | `wifi.test.ts`          | Unknown networks skipped, wrong password retried, no known network                                                                                                                                                                                                                                                                                                                                  |
 | `server-errors.test.ts` | A connection closed mid-image, a wrong-size image, a reset connection, an unknown host                                                                                                                                                                                                                                                                                                              |
-| `panels.test.ts`        | Each screen gets exactly Waveshare's documented full-update sequence with no controller faults; a panel stuck busy makes the firmware time out and reboot                                                                                                                                                                                                                                           |
+| `panels.test.ts`        | Each screen gets exactly Waveshare's documented full-update sequence with no controller faults; a panel stuck busy makes the firmware time out and reboot; BUSY going high late isn't taken for the end of an update; a panel that misses an update is drawn again at once, and one that doesn't respond isn't reported shown until it's drawn                                                      |
 | `epaper.test.ts`        | The panel model on its own: RAM window and address counters, gate lines, BUSY, deep sleep and fault detection                                                                                                                                                                                                                                                                                       |
 | `tls.test.ts`           | TLS to the server by name (SNI) with ECDHE, sessions resumed for downloads, an RSA certificate, a certificate for another name or from an untrusted CA refused (and recovered from), a handshake that never finishes, heap headroom                                                                                                                                                                 |
 | `recovery.test.ts`      | WiFi lost for good, the 3 minute reboot without a socket, rejoin with ETags kept in flash                                                                                                                                                                                                                                                                                                           |
@@ -84,7 +84,10 @@ node src/run.ts ../build/ehymnboard.uf2 --seconds 60   # simulated seconds
   panel refresh with the image now on it, `reboots` the watchdog resets.
 - `board.panels[i]` is each screen's controller: `transcript` (every command,
   its data, and power and reset events), `faults` (rules from the panel manual
-  the firmware broke), and `stuckBusy` to make one hang.
+  the firmware broke), `stuckBusy` to make one hang, `missUpdates` to make it
+  miss that many display updates (BUSY stays low, nothing is drawn),
+  `unresponsive` to make it act as if it weren't connected, and `busyRiseMs`
+  for how long BUSY takes to go high after a command.
 - `server.firmware = { version, image }` offers an OTA update, as the real
   server does after an upload (`server.setFirmware()` also pushes it). `OtaBuild` (`src/ota-image.ts`) decrypts the
   build's `ehymnboard_fota_image_encrypted.bin` with the key from
@@ -120,7 +123,10 @@ The emulator's source is in `src/` and its tests are in `test/`.
 - `epaper.ts` models the Waveshare 13.3" e-Paper HAT (K): its SSD1677
   command set with parameter counts, the RAM window and address counters (X in
   pixels, 8 per byte), data entry modes, gate lines, hardware and software
-  reset, deep sleep, and BUSY for the manual's typical 4 s full update. What a
+  reset, deep sleep, and BUSY for the manual's typical 4 s full update. The
+  controller is busy from the command on, but BUSY only goes high half a
+  millisecond later, so firmware that reads it straight after the command
+  and cuts the power cuts the update short (a fault, with nothing drawn). What a
   screen shows is its RAM as addressed, so a wrong window or entry mode shows
   up as a wrong image. Sources: the panel's user manual (Rev 1.0, sections 6,
   7.2 and 10.2) and Waveshare's epd13in3k drivers.

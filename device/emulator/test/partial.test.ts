@@ -58,12 +58,29 @@ function busy(n: number) {
 
 let version = 0;
 
-/** Gives `screen` a new image and returns how the board drew it. */
+/** Waits for the board to tell the server it shows `etag`, after a round of updates. */
+function waitForShown(emu: Emulator, etag: string) {
+  emu.waitFor(
+    `shown ${etag}`,
+    () =>
+      emu.server.sockets
+        .at(-1)
+        ?.received.some((m) => m.startsWith("shown ") && m.split(" ").includes(etag)) ?? false,
+    60_000,
+  );
+}
+
+/**
+ * Gives `screen` a new image and returns how the board drew it, once that
+ * round of updates is over (so the next change is a round of its own).
+ */
 function change(emu: Emulator, screen: number, draw = hymn) {
   const image = draw(++version);
   const before = emu.displays.length;
-  emu.server.setImageBody(screen, `h${version}-${screen}`, image);
+  const etag = `h${version}-${screen}`;
+  emu.server.setImageBody(screen, etag, image);
   emu.waitFor(`screen ${screen} drawn`, () => emu.displays.length > before, 60_000);
+  waitForShown(emu, etag);
   const display = emu.displays.at(-1);
   assert.ok(display);
   assert.equal(display.screen, screen);
@@ -89,7 +106,7 @@ function bootPartial() {
   return { emu, at };
 }
 
-test("updates partially once it knows what a panel shows, fully every 5th time and on a redraw, which starts the count again", () => {
+test("updates partially once it knows what a panel shows, fully every 5th round and on a redraw, which starts the count again", () => {
   const { emu } = bootPartial();
   // Nothing is known about the panels after a boot
   assert.deepEqual(
@@ -118,12 +135,58 @@ test("updates partially once it knows what a panel shows, fully every 5th time a
     emu.displays.slice(before).map((d) => d.updateControl),
     [FULL, FULL, FULL],
   );
-  // It starts the count again: screen 2 had one partial update before it,
-  // and now has four more before its next full one
+  // It starts the count again: there was one round with a partial update
+  // before it, and now there are four more before the next full one
   assert.deepEqual(
     Array.from({ length: 5 }, () => change(emu, 2)),
     [PARTIAL, PARTIAL, PARTIAL, PARTIAL, FULL],
   );
+  assertNoPanelFaults(emu);
+});
+
+test("counts rounds for all three panels at once, so a full round updates every panel it changes fully", () => {
+  const { emu } = bootPartial();
+  // Four rounds with partial updates, each of one screen
+  assert.deepEqual(
+    [1, 2, 3, 1].map((screen) => change(emu, screen)),
+    [PARTIAL, PARTIAL, PARTIAL, PARTIAL],
+  );
+  // The fifth round changes all three, and all three are full
+  const before = emu.displays.length;
+  const images = [1, 2, 3].map((screen) => {
+    const image = hymn(++version);
+    emu.server.setImageBody(screen, `h${version}-${screen}`, image);
+    return image;
+  });
+  emu.waitFor("all three drawn", () => emu.displays.length === before + 3, 60_000);
+  waitForShown(emu, `h${version}-3`);
+  const round = emu.displays.slice(before);
+  assert.deepEqual(
+    round.map((d) => [d.screen, d.updateControl]),
+    [
+      [1, FULL],
+      [2, FULL],
+      [3, FULL],
+    ],
+  );
+  round.forEach((d, i) => assert.deepEqual(d.frame, images[i], `screen ${d.screen}`));
+  // Then the count starts again for every panel
+  assert.deepEqual(
+    [2, 3, 1].map((screen) => change(emu, screen)),
+    [PARTIAL, PARTIAL, PARTIAL],
+  );
+  assertNoPanelFaults(emu);
+});
+
+test("a partial update the panel missed is drawn again with a full one, and the next starts from the right image", () => {
+  const { emu, at } = bootPartial();
+  assert.equal(change(emu, 2), PARTIAL);
+  emu.board.panels[1].missUpdates = 1;
+  // change() checks the panel shows the new image
+  assert.equal(change(emu, 2), FULL);
+  emu.waitForSerial("Screen 2 didn't draw its image, trying again with a full update", 1_000, at);
+  // A wrong old image would leave the wrong pixels on the panel
+  assert.equal(change(emu, 2), PARTIAL);
   assertNoPanelFaults(emu);
 });
 
@@ -162,8 +225,9 @@ test("is off unless the server turns it on, and a reboot starts with full update
 
 test("keeps enough heap for TLS with busy screens near the budget", () => {
   const { emu } = bootPartial();
-  // Each panel's image is kept in turn, so all three are held by the end
-  for (let round = 0; round < 3; round++) {
+  // Each panel's image is kept in turn, so all three are held by the end.
+  // Six changes: four partial, the fifth round full, then partial again
+  for (let round = 0; round < 2; round++) {
     for (const screen of [1, 2, 3]) change(emu, screen, busy);
   }
   const kept = [
