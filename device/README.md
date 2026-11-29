@@ -121,13 +121,36 @@ full: the count is one for all three panels, so the panels that round changes
 flash together, and the ones it doesn't change stay as they are. A redraw
 starts that count again. Older firmware ignores the option.
 
+### Updating the panels together
+
+When the lines change on more than one screen, the panels change together,
+once every new image is downloaded, rather than one after another between
+the downloads. The board has no room for three 81,600-byte images, so each
+panel's controller holds its own: after each download the board powers that
+panel on and writes the image to its RAM (and the old one, for a partial
+update) without starting the update. Once the downloads are done it starts
+every loaded panel's update, one straight after another, waits for all their
+BUSY pins to go low, and switches each off as it finishes. A partial update
+loads Waveshare's waveform as it starts, after the images rather than before
+them as in Waveshare's driver, because that step turns on the controller's
+analog circuits, which shouldn't stay on while the board downloads the other
+images. A screen whose download fails doesn't hold up the others: they're
+drawn, and it's retried 15 seconds later.
+
+The panels share only the SPI clock and data lines (each has its own chip
+select, data/command, reset, BUSY and power pin), so loading one while
+another updates is fine, and all three run off the Pico W's 3V3 pin, which
+Raspberry Pi says to keep under 300 mA. Waveshare rates a refresh at 66 mW,
+about 20 mA a panel.
+
 The board checks that a panel really drew: the controller raises BUSY a
 moment after the update's command, and a panel that isn't connected never
 does, so the board waits up to 100 ms for BUSY to go high before waiting for it to
 go low. A panel that didn't draw (BUSY never went high, or went low far too
-soon) gets a second try at once, after 100 ms without power, with a full
-update. If that fails too, the board doesn't report that screen as showing
-the new image and tries again 15 seconds later.
+soon) is downloaded and drawn again at once, with a full update. If that
+fails too, the board doesn't report that screen as showing the new image and
+tries again 15 seconds later. A panel still busy 30 seconds after its update
+started makes the board switch every panel off and reboot.
 
 The upgrade request carries the same query string as every other request
 (`device_id`, `saved_state_writes`, `watchdog_caused_reboot`,

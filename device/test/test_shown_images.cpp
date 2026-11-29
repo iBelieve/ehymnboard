@@ -141,7 +141,8 @@ TEST(ShownImages, KeepsWhatAPanelShowsForItsNextPartialUpdate)
 {
     ShownImages shown;
     const auto image = panel_with_bars(2);
-    shown.drawn(1, image.data(), image.size(), false);
+    shown.loaded(1, image.data(), image.size());
+    shown.drawn(false);
     ASSERT_NE(shown.for_partial(1), nullptr);
     EXPECT_EQ(shown.for_partial(0), nullptr);
     bool ok = false;
@@ -150,21 +151,24 @@ TEST(ShownImages, KeepsWhatAPanelShowsForItsNextPartialUpdate)
     EXPECT_EQ(shown.packed_bytes(), shown.for_partial(1)->size());
 }
 
-// Draws every screen fully, as after a boot, and finishes that round
-static void draw_all_fully(ShownImages &shown, const std::vector<uint8_t> &image)
+// Draws every screen fully, as after a boot or on a redraw (`redraw`), and
+// finishes that round
+static void draw_all_fully(ShownImages &shown, const std::vector<uint8_t> &image, bool redraw = false)
 {
     for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
     {
-        shown.drawn(screen, image.data(), image.size(), false);
+        shown.loaded(screen, image.data(), image.size());
+        shown.drawn(false);
     }
-    shown.round_finished(false);
+    shown.round_finished(redraw);
 }
 
 // A round that updates only `screen`, partially
 static void partial_round(ShownImages &shown, std::size_t screen, const std::vector<uint8_t> &image)
 {
     ASSERT_NE(shown.for_partial(screen), nullptr);
-    shown.drawn(screen, image.data(), image.size(), true);
+    shown.loaded(screen, image.data(), image.size());
+    shown.drawn(true);
     shown.round_finished(false);
 }
 
@@ -191,7 +195,8 @@ TEST(ShownImages, MakesEveryFifthRoundFullOnEveryPanel)
 
     // The full round changes screen 2 only; the others keep their images,
     // and the count starts again for all three
-    shown.drawn(1, image.data(), image.size(), false);
+    shown.loaded(1, image.data(), image.size());
+    shown.drawn(false);
     shown.round_finished(false);
     expect_full_round(shown, false);
 }
@@ -220,6 +225,12 @@ TEST(ShownImages, KeepsAFullRoundDueUntilItDrawsSomething)
     }
     shown.round_finished(false);
     expect_full_round(shown, true);
+
+    // Nor does a panel that loaded its image but didn't draw it
+    shown.loaded(1, image.data(), image.size());
+    shown.forget(1);
+    shown.round_finished(false);
+    expect_full_round(shown, true);
 }
 
 TEST(ShownImages, StartsTheCountAgainOnARedraw)
@@ -229,11 +240,7 @@ TEST(ShownImages, StartsTheCountAgainOnARedraw)
     draw_all_fully(shown, image);
     partial_round(shown, 0, image);
     partial_round(shown, 1, image);
-    for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
-    {
-        shown.drawn(screen, image.data(), image.size(), false);
-    }
-    shown.round_finished(true);
+    draw_all_fully(shown, image, true);
     for (int i = 0; i < ShownImages::PARTIAL_ROUNDS_BEFORE_FULL; i++)
     {
         expect_full_round(shown, false);
@@ -253,7 +260,8 @@ TEST(ShownImages, DropsAnImageThatDoesntFitBesideTheOthers)
     }
     for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
     {
-        shown.drawn(screen, busy.data(), busy.size(), false);
+        shown.loaded(screen, busy.data(), busy.size());
+        shown.drawn(false);
     }
     EXPECT_NE(shown.for_partial(0), nullptr);
     EXPECT_NE(shown.for_partial(1), nullptr);
@@ -261,7 +269,8 @@ TEST(ShownImages, DropsAnImageThatDoesntFitBesideTheOthers)
     EXPECT_LE(shown.packed_bytes(), ShownImages::BUDGET_BYTES);
 
     // A panel's own old image doesn't count against its new one
-    shown.drawn(1, busy.data(), busy.size(), false);
+    shown.loaded(1, busy.data(), busy.size());
+    shown.drawn(false);
     EXPECT_NE(shown.for_partial(1), nullptr);
 }
 

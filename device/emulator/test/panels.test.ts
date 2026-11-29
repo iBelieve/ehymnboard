@@ -55,11 +55,15 @@ test("each screen gets exactly the full update sequence Waveshare documents", ()
     );
     assert.equal(panel.powered, false);
   }
-  // The updates run one after another, each taking the panel's refresh time.
-  const gaps = emu.displays.slice(1).map((d, i) => d.atMs - emu.displays[i].atMs);
-  for (const gap of gaps) {
-    assert.ok(gap >= REFRESH_MS, `screens refresh in turn, ${gap} ms apart`);
-  }
+  // Every image is downloaded and loaded before any panel starts updating,
+  // and then the three update together: each was still refreshing when the
+  // last one finished.
+  const lastDownload = emu.serial.lastIndexOf("New image for screen");
+  const firstUpdate = emu.serial.indexOf("Turning on display");
+  assert.ok(lastDownload < firstUpdate, "all three downloaded before any update starts");
+  const finished = emu.displays.map((d) => d.atMs);
+  const spread = Math.max(...finished) - Math.min(...finished);
+  assert.ok(spread < REFRESH_MS / 10, `screens refresh together, finishing ${spread} ms apart`);
   assert.deepEqual(
     emu.displays.map((d) => d.updateControl),
     [0xf7, 0xf7, 0xf7],
@@ -70,12 +74,42 @@ test("a panel stuck busy makes the firmware give up after 30 s and reboot", () =
   const emu = boot();
   emu.board.panels[1].stuckBusy = true;
   const at = emu.waitForSerial("Timeout waiting for busy pin to go low", 90_000);
-  const before = emu.displays.map((d) => d.screen);
-  assert.deepEqual(before, [1], "screen 1 refreshed before screen 2 hung");
+  // Screen 2 hangs as it's reset to load its image, and the panels update
+  // only once all three are loaded, so none has drawn: screen 1 is loaded
+  // but waits for the others
+  assert.deepEqual(emu.displays, [], "nothing drawn before screen 2 hung");
   // The serial output can arrive before the firmware gets to the power pin.
   emu.waitFor("the stuck panel to be switched off", () => !emu.board.panels[1].powered, 1_000);
   emu.waitFor("a watchdog reset", () => emu.reboots >= 1, 60_000);
   emu.waitForSerial("Rebooted due to watchdog timeout!", 15_000, at);
+});
+
+test("a panel stuck busy in an update makes the firmware give up after 30 s, the others drawn", () => {
+  const emu = boot();
+  const at = waitForFirstImages(emu);
+  const before = emu.displays.length;
+  emu.board.panels[1].stuckInUpdate = true;
+  const images = [1, 2, 3].map((screen) => {
+    const image = new Uint8Array(RAM_BYTES).fill(0x10 * screen);
+    emu.server.setImageBody(screen, `stuck-${screen}`, image);
+    return image;
+  });
+  emu.waitForSerial("Timeout waiting for busy pin to go low", 90_000, at);
+  const drawn = emu.displays.slice(before);
+  assert.deepEqual(
+    drawn.map((d) => d.screen),
+    [1, 3],
+    "screens 1 and 3 drew beside screen 2",
+  );
+  assert.deepEqual(drawn[0]?.frame, images[0]);
+  assert.deepEqual(drawn[1]?.frame, images[2]);
+  emu.waitFor(
+    "every panel to be switched off",
+    () => emu.board.panels.every((p) => !p.powered),
+    1_000,
+  );
+  emu.waitFor("a watchdog reset", () => emu.reboots >= 1, 60_000);
+  assertNoPanelFaults(emu);
 });
 
 /** The last `shown` message the board sent. */

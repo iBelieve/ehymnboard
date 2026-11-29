@@ -154,6 +154,8 @@ export class EPaperPanel {
   onDisplay: (display: PanelDisplay) => void = () => {};
   /** Test hook: when true, BUSY never drops after it goes high. */
   stuckBusy = false;
+  /** Test hook: when true, BUSY never drops once a display update starts. */
+  stuckInUpdate = false;
   /**
    * Test hook: when true, the panel acts as if it weren't connected: it
    * ignores every pin and byte, and BUSY reads low.
@@ -200,7 +202,7 @@ export class EPaperPanel {
       return;
     }
     this.finishCommand();
-    if (!on && this.busy && !this.stuckBusy) {
+    if (!on && this.busy && !this.stuckBusy && !this.stuckInUpdate) {
       this.fault("power cut while the controller is busy");
     }
     this.powered = on;
@@ -238,7 +240,7 @@ export class EPaperPanel {
   }
 
   /** Busy for `ms` from when BUSY goes high, `busyRiseMs` from now. */
-  busyFor(ms: number, then = () => {}) {
+  busyFor(ms: number, then = () => {}, stuck = this.stuckBusy) {
     const generation = this.generation;
     this.busy = true;
     this.after(this.busyRiseMs, () => {
@@ -246,7 +248,7 @@ export class EPaperPanel {
         this.setBusy(true);
       }
     });
-    if (this.stuckBusy) {
+    if (stuck) {
       return;
     }
     this.after(this.busyRiseMs + ms, () => {
@@ -482,17 +484,23 @@ export class EPaperPanel {
     const image = Uint8Array.from(this.ram);
     const old = Uint8Array.from(this.red);
     const rows = Math.min(this.regs.gates, HEIGHT) * ROW_BYTES;
-    this.busyFor(partial ? Math.min(PARTIAL_REFRESH_MS, this.refreshMs) : this.refreshMs, () => {
-      if (partial) {
-        for (let i = 0; i < rows; i++) {
-          const changed = (image[i] ?? 0) ^ (old[i] ?? 0);
-          this.shown[i] = ((this.shown[i] ?? 0) & ~changed) | ((image[i] ?? 0) & changed);
+    const ms = partial ? Math.min(PARTIAL_REFRESH_MS, this.refreshMs) : this.refreshMs;
+    const stuck = this.stuckBusy || this.stuckInUpdate;
+    this.busyFor(
+      ms,
+      () => {
+        if (partial) {
+          for (let i = 0; i < rows; i++) {
+            const changed = (image[i] ?? 0) ^ (old[i] ?? 0);
+            this.shown[i] = ((this.shown[i] ?? 0) & ~changed) | ((image[i] ?? 0) & changed);
+          }
+        } else {
+          this.shown.set(image.subarray(0, rows));
         }
-      } else {
-        this.shown.set(image.subarray(0, rows));
-      }
-      this.refreshes++;
-      this.onDisplay({ image: Uint8Array.from(this.shown), updateControl: control });
-    });
+        this.refreshes++;
+        this.onDisplay({ image: Uint8Array.from(this.shown), updateControl: control });
+      },
+      stuck,
+    );
   }
 }
