@@ -199,8 +199,8 @@ test("updates every screen the lines change together, partially, once all three 
     ],
   );
   round.forEach((d, i) => assert.deepEqual(d.frame, images[i], `screen ${d.screen}`));
-  // Each update loads its waveform as it starts, so they start a moment
-  // apart, but each was still running when the last one finished
+  // Every panel's waveform is loaded before any update starts, so they start
+  // a moment apart at most: each was still running when the last finished
   const serial = emu.serial.slice(serialBefore);
   assert.ok(
     serial.lastIndexOf("New image for screen") < serial.indexOf("Turning on display"),

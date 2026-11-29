@@ -53,12 +53,21 @@ class Waveshare13K
      */
     Waveshare13K(SPI &spi, int id, uint pin_power, uint pin_cs, uint pin_dc, uint pin_reset, uint pin_busy)
         : spi(spi), id(id), power(pin_power, LOW), cs(pin_cs, HIGH), dc(pin_dc, LOW), reset(pin_reset, HIGH),
-          busy(pin_busy)
+          busy(pin_busy), next_panel(first_panel)
     {
+        first_panel = this;
     }
+    // Each panel is listed once, for shutdownAll()
+    Waveshare13K(const Waveshare13K &) = delete;
+    Waveshare13K &operator=(const Waveshare13K &) = delete;
 
     void init();
     void shutdown();
+
+    // Switches every panel off (see shutdown()): one stayed busy too long and
+    // the board reboots, which mustn't leave the others powered, loaded or
+    // updating beside it
+    static void shutdownAll();
 
     // Loads `buffer` into the panel's RAM for a full update, which
     // startUpdate() then runs. Call init() first.
@@ -73,9 +82,14 @@ class Waveshare13K
      */
     bool loadPartial(const std::vector<uint8_t> &old_packed, const std::array<uint8_t, 81600> &buffer);
 
-    // Starts the update loaded (loadFull or loadPartial) and returns once
-    // the panel is busy with it. False if it never got busy: it didn't start
-    // the update (it isn't connected, or it missed a command).
+    // Gets the panel ready to run the update loaded (loadFull or
+    // loadPartial): for a partial one, loads its waveform, which keeps the
+    // panel busy for a moment. Call it before startUpdate().
+    void prepareUpdate();
+
+    // Starts the update loaded and prepared, and returns once the panel is
+    // busy with it. False if it never got busy: it didn't start the update
+    // (it isn't connected, or it missed a command).
     bool startUpdate();
 
     // Whether the panel is still busy with the update startUpdate() started
@@ -110,4 +124,7 @@ class Waveshare13K
     // The update loaded, and when it started
     bool partial = false;
     uint32_t update_started_ms = 0;
+    // Every panel, the newest first, for shutdownAll()
+    static inline Waveshare13K *first_panel = nullptr;
+    Waveshare13K *const next_panel;
 };

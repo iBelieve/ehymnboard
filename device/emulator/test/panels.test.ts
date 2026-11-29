@@ -79,7 +79,12 @@ test("a panel stuck busy makes the firmware give up after 30 s and reboot", () =
   // but waits for the others
   assert.deepEqual(emu.displays, [], "nothing drawn before screen 2 hung");
   // The serial output can arrive before the firmware gets to the power pin.
-  emu.waitFor("the stuck panel to be switched off", () => !emu.board.panels[1].powered, 1_000);
+  // Screen 1, loaded, is switched off too, not left on through the reboot
+  emu.waitFor(
+    "every panel to be switched off",
+    () => emu.board.panels.every((p) => !p.powered),
+    1_000,
+  );
   emu.waitFor("a watchdog reset", () => emu.reboots >= 1, 60_000);
   emu.waitForSerial("Rebooted due to watchdog timeout!", 15_000, at);
 });
@@ -108,7 +113,18 @@ test("a panel stuck busy in an update makes the firmware give up after 30 s, the
     () => emu.board.panels.every((p) => !p.powered),
     1_000,
   );
+  emu.board.panels[1].stuckInUpdate = false;
   emu.waitFor("a watchdog reset", () => emu.reboots >= 1, 60_000);
+  // What screens 1 and 3 drew was saved before the reboot, so only screen 2
+  // is drawn again after it
+  emu.waitFor("screen 2 drawn", () => emu.displays.length === before + 3, 120_000);
+  assert.deepEqual(
+    emu.displays.slice(before).map((d) => d.screen),
+    [1, 3, 2],
+  );
+  assert.deepEqual(emu.displays.at(-1)?.frame, images[1]);
+  emu.run(60_000);
+  assert.equal(emu.displays.length, before + 3, "nothing else drawn");
   assertNoPanelFaults(emu);
 });
 

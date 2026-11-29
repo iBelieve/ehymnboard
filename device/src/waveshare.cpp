@@ -136,6 +136,14 @@ void Waveshare13K::shutdown()
     power.set(LOW);
 }
 
+void Waveshare13K::shutdownAll()
+{
+    for (auto *panel = first_panel; panel != nullptr; panel = panel->next_panel)
+    {
+        panel->shutdown();
+    }
+}
+
 void Waveshare13K::loadFull(const std::array<uint8_t, 81600> &buffer)
 {
     printf("[%d] -> Loading image...\n", id);
@@ -199,7 +207,7 @@ bool Waveshare13K::loadPartial(const std::vector<uint8_t> &old_packed, const std
     return true;
 }
 
-bool Waveshare13K::startUpdate()
+void Waveshare13K::prepareUpdate()
 {
     // The partial waveform is loaded only now, not before the images as in
     // Waveshare's driver (EPD_13IN3K_Init_Part, then EPD_13IN3K_Display_Part):
@@ -210,6 +218,10 @@ bool Waveshare13K::startUpdate()
     {
         loadPartialWaveform();
     }
+}
+
+bool Waveshare13K::startUpdate()
+{
     printf("[%d] -> Turning on display%s...\n", id, partial ? " (partial)" : "");
     // Display Update Control
     sendCommand(0x22);
@@ -283,7 +295,7 @@ void Waveshare13K::waitUntilIdle()
         if (count > 1000)
         {
             printf("Timeout waiting for busy pin to go low\n");
-            shutdown();
+            shutdownAll();
             reset_pico();
         }
     }

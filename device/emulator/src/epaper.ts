@@ -173,6 +173,8 @@ export class EPaperPanel {
   powered = false;
   inReset = false;
   busy = false;
+  /** Busy for good, as a test hook made it: cutting the power then isn't a fault. */
+  hung = false;
   generation = 0; // bumped on power-off and reset, so stale timers do nothing
   ram = new Uint8Array(RAM_BYTES);
   red = new Uint8Array(RAM_BYTES);
@@ -202,13 +204,14 @@ export class EPaperPanel {
       return;
     }
     this.finishCommand();
-    if (!on && this.busy && !this.stuckBusy && !this.stuckInUpdate) {
+    if (!on && this.busy && !this.stuckBusy && !this.hung) {
       this.fault("power cut while the controller is busy");
     }
     this.powered = on;
     this.transcript.push(on ? "power on" : "power off");
     this.generation++;
     this.busy = false;
+    this.hung = false;
     this.setBusy(false);
     if (on) {
       this.ram.fill(POWER_ON_RAM);
@@ -234,6 +237,7 @@ export class EPaperPanel {
     }
     this.transcript.push("hardware reset");
     this.generation++;
+    this.hung = false;
     this.regs = porRegisters();
     this.deepSleep = false;
     this.busyFor(RESET_BUSY_MS);
@@ -249,6 +253,7 @@ export class EPaperPanel {
       }
     });
     if (stuck) {
+      this.hung = true;
       return;
     }
     this.after(this.busyRiseMs + ms, () => {
