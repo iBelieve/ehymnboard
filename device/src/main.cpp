@@ -385,8 +385,9 @@ static void log_kept(const ShownImages &images, std::size_t i)
 // again until the server sends a state message (the lines change, or the
 // socket reconnects) or a redraw, as a panel that doesn't respond (or whose
 // BUSY can't be read) would otherwise be tried, and perhaps flash, again and
-// again during a service. Not a failing download either, which a reboot might
-// fix.
+// again during a service (Michael's choice, 2026-11-29: once at once, then
+// wait for the next change). Not a failing download either, which a reboot
+// might fix.
 static void note_undrawn(Screens &screens, std::size_t i, Round &round)
 {
     const auto screen_id = static_cast<int>(i + 1);
