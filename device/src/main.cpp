@@ -302,8 +302,9 @@ static void update_screen(Screens &screens, std::size_t i, Round &round)
         // until the server sends a state message (the lines change, or the
         // socket reconnects) or a redraw, as a panel that doesn't respond
         // (or whose BUSY can't be read) would otherwise be tried, and
-        // perhaps flash, again and again during a service. Not a failing
-        // download either, which a reboot might fix.
+        // perhaps flash, again and again during a service (Michael's choice,
+        // 2026-11-29: once at once, then wait for the next change). Not a
+        // failing download either, which a reboot might fix.
         screens.images.forget(i);
         screens.shown.at(i).clear();
         screens.wanted.at(i).clear();
