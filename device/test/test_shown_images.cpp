@@ -192,8 +192,11 @@ TEST(ShownImages, MakesEveryFifthRoundFullOnEveryPanel)
     // The full round changes screen 2 only; the others keep their images,
     // and the count starts again for all three
     shown.drawn(1, image.data(), image.size(), false);
+    EXPECT_EQ(shown.for_partial(1), nullptr) << "until the round is over";
+    EXPECT_NE(shown.kept(1), nullptr) << "though its image is kept";
     shown.round_finished(false);
     expect_full_round(shown, false);
+    EXPECT_EQ(shown.kept(1), shown.for_partial(1));
 }
 
 TEST(ShownImages, CountsOnlyRoundsWithPartialUpdates)
@@ -292,8 +295,9 @@ TEST(ShownImages, ForgetsOnePanel)
     const auto image = panel_with_bars(3);
     draw_all_fully(shown, image);
     shown.forget(1);
-    EXPECT_NE(shown.for_partial(0), nullptr);
+    // Fatal: both are dereferenced below
+    ASSERT_NE(shown.for_partial(0), nullptr);
     EXPECT_EQ(shown.for_partial(1), nullptr);
-    EXPECT_NE(shown.for_partial(2), nullptr);
+    ASSERT_NE(shown.for_partial(2), nullptr);
     EXPECT_EQ(shown.packed_bytes(), shown.for_partial(0)->size() + shown.for_partial(2)->size());
 }

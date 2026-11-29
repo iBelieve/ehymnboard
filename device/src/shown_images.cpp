@@ -221,12 +221,13 @@ bool ShownImages::full_round() const
 
 const std::vector<uint8_t> *ShownImages::for_partial(std::size_t screen) const
 {
+    return full_round() ? nullptr : kept(screen);
+}
+
+const std::vector<uint8_t> *ShownImages::kept(std::size_t screen) const
+{
     const auto &packed = screens_.at(screen);
-    if (!packed || full_round())
-    {
-        return nullptr;
-    }
-    return &*packed;
+    return packed ? &*packed : nullptr;
 }
 
 void ShownImages::drawn(std::size_t screen, const uint8_t *image, std::size_t size, bool partial)

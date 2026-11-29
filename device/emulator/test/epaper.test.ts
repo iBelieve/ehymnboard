@@ -161,7 +161,7 @@ test("BUSY stays high through a refresh and commands during it are faults", () =
   send(p, 0x20);
   assert.equal(p.busy, true);
   send(p, 0x12);
-  assert.match(p.faults[0], /command 0x12 sent while BUSY is high/);
+  assert.match(p.faults[0], /command 0x12 sent while the controller is busy/);
   p.run();
   assert.equal(p.busy, false);
 });
