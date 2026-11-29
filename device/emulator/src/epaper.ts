@@ -29,7 +29,7 @@
 // byte stream. A partial update (display mode 2) changes only the pixels
 // where the BW RAM differs from the RED RAM, as the differential waveform
 // does, so a wrong old image in the RED RAM leaves the wrong pixels on the
-// panel. Breaking a rule from the manual (a command while BUSY is high,
+// panel. Breaking a rule from the manual (a command while it's busy,
 // a short parameter list, a write while unpowered) is recorded in `faults`.
 
 export const WIDTH = 960;
@@ -158,7 +158,9 @@ export class EPaperPanel {
   stuckInUpdate = false;
   /**
    * Test hook: when true, the panel acts as if it weren't connected: it
-   * ignores every pin and byte, and BUSY reads low.
+   * ignores every pin and byte, and BUSY reads low. Change it only while the
+   * board has the panel's power off: the power and reset pins changing
+   * meanwhile go unseen, so the model can't follow them.
    */
   unresponsive = false;
   /**
@@ -279,8 +281,9 @@ export class EPaperPanel {
       return;
     }
     if (this.busy) {
-      // Manual note 5-4: while BUSY is high no command should be sent.
-      this.fault(`${isData ? "data" : "command"} ${hex(value)} sent while BUSY is high`);
+      // Manual note 5-4: while BUSY is high no command should be sent. The
+      // controller is busy from the command on, before BUSY goes high.
+      this.fault(`${isData ? "data" : "command"} ${hex(value)} sent while the controller is busy`);
       return;
     }
     if (this.deepSleep) {

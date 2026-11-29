@@ -116,9 +116,10 @@ so the board keeps what each panel shows, packed as runs of pixels
 all three get at most 20 KB of RAM, which leaves TLS the spare heap it needs. An image that doesn't fit is let go and
 that panel's next update is a full one. So is the first update after a boot
 or after the server turns the option on, and the nightly `redraw`. To clear
-any ghosting, every fifth round of updates (one per change of the lines) is
-full: the count is one for all three panels, so the panels that round changes
-flash together, and the ones it doesn't change stay as they are. A redraw
+any ghosting, every fifth round of updates (one per change of the lines, and
+one per retry of a failed download) is full:
+the count is one for all three panels, so the panels that round changes flash
+together, and the ones it doesn't change stay as they are. A redraw that drew
 starts that count again. Older firmware ignores the option.
 
 ### Updating the panels together
@@ -151,11 +152,15 @@ moment after the update's command, and a panel that isn't connected never
 does, so the board waits up to 100 ms for BUSY to go high before waiting for it to
 go low. A panel that didn't draw (BUSY never went high, or went low far too
 soon) is downloaded and drawn again at once, with a full update. If that
-fails too, the board doesn't report that screen as showing the new image and
-tries again 15 seconds later. A panel still busy after 30 seconds, in its
-update or any step before it, makes the board switch every panel off and
-reboot, having saved which new images the others drew, so that only the
-stuck one is drawn again.
+fails too, what the panel shows is unknown (it may show neither image): the
+board reports that screen as never drawn (`-` in `shown`), so its next update
+is a full one, and doesn't try again until the server sends a state message
+(the lines change, or the socket reconnects) or a redraw. Trying again on a
+timer could make a panel whose BUSY can't be read flash, cut short, over and
+over during a service. A panel still busy after 30 seconds, in its update or
+any step before it, makes the board switch every panel off and reboot, having
+saved which new images the others drew, so that only the stuck one is drawn
+again.
 
 The upgrade request carries the same query string as every other request
 (`device_id`, `saved_state_writes`, `watchdog_caused_reboot`,

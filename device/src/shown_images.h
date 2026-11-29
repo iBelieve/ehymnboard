@@ -49,8 +49,10 @@ inline constexpr std::size_t UNPACK_CHUNK_BYTES = 512;
 bool unpack_pixel_runs(const std::vector<uint8_t> &packed, std::size_t size,
                        const std::function<void(const uint8_t *chunk, std::size_t length)> &sink);
 
-// The packed image on each panel, and how many rounds of updates (one for
-// each change of the lines) have had partial ones since the last full round
+// The packed image on each panel, and how many rounds of updates (passes over
+// the panels that need drawing: one for each change of the lines, and one for
+// each retry after a download or a panel failed) have had partial ones since
+// the last full round
 class ShownImages
 {
   public:
@@ -71,6 +73,10 @@ class ShownImages
     // known (since boot, or it didn't fit the budget), or this is a full
     // round (PARTIAL_ROUNDS_BEFORE_FULL rounds have had partial updates)
     const std::vector<uint8_t> *for_partial(std::size_t screen) const;
+
+    // The packed image `screen` shows, or nothing if that isn't known, in a
+    // full round too
+    const std::vector<uint8_t> *kept(std::size_t screen) const;
 
     // `screen`'s panel has `image` (`size` bytes) loaded, to show next: its
     // old image isn't needed any more (the panel has it too). Keeps the new

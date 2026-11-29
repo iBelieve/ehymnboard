@@ -169,7 +169,7 @@ test("a panel that misses an update is drawn again at once, with a full update",
   assertNoPanelFaults(emu);
 });
 
-test("a panel that doesn't respond isn't reported as showing its image, and is drawn once it does", () => {
+test("a panel that doesn't respond is reported as never drawn, and tried again only with the next state", () => {
   const emu = boot();
   waitForFirstImages(emu);
   const panel = emu.board.panels[1];
@@ -178,17 +178,28 @@ test("a panel that doesn't respond isn't reported as showing its image, and is d
   const image = new Uint8Array(RAM_BYTES).fill(0x33);
   const changed = emu.serial.length;
   emu.server.setImageBody(2, "unplugged", image);
-  emu.waitForSerial("Screen 2 didn't draw its image again, will retry", 60_000, changed);
-  // Tried again 15 s later, and still not reported shown, nor a reason to reboot
-  emu.run(40_000);
-  assert.ok(count(emu, "Screen 2 didn't draw its image again") >= 2, "tried again");
+  emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, changed);
+  emu.waitFor("the shown message", () => lastShown(emu)?.split(" ")[2] === "-", 10_000);
+  // Not tried again on a timer (a panel whose BUSY can't be read would flash
+  // each time), nor a reason to reboot
+  panel.unresponsive = false;
+  emu.run(60_000);
+  assert.equal(count(emu, "Screen 2 didn't draw its image again"), 1);
   assert.equal(emu.displays.length, before);
-  assert.ok(!(lastShown(emu)?.includes("unplugged") ?? false), "not reported shown");
   assert.equal(emu.reboots, 0);
 
-  panel.unresponsive = false;
-  emu.waitFor("screen 2 drawn", () => emu.displays.length > before, 60_000);
-  assert.deepEqual(emu.displays.at(-1)?.frame, image);
-  emu.waitFor("the shown message", () => lastShown(emu)?.includes("unplugged") ?? false, 10_000);
+  // The next state message (here, screen 1 changing) tries it again, fully
+  const screen1 = new Uint8Array(RAM_BYTES).fill(0x55);
+  emu.server.setImageBody(1, "next-change", screen1);
+  emu.waitFor("both screens drawn", () => emu.displays.length === before + 2, 60_000);
+  const [first, second] = emu.displays.slice(before);
+  assert.deepEqual([first?.screen, second?.screen], [1, 2]);
+  assert.deepEqual(second?.frame, image);
+  assert.equal(second?.updateControl, 0xf7);
+  emu.waitFor(
+    "the shown message",
+    () => lastShown(emu)?.startsWith("shown next-change unplugged ") ?? false,
+    10_000,
+  );
   assertNoPanelFaults(emu);
 });
