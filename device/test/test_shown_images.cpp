@@ -127,14 +127,30 @@ TEST(PixelRuns, RejectsACutShortVarint)
     EXPECT_FALSE(ok);
 }
 
+// Checks that no panel's image is known, so each one's next update is full
+static void expect_none_kept(const ShownImages &shown)
+{
+    for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
+    {
+        EXPECT_EQ(shown.for_partial(screen), nullptr) << "screen " << screen + 1;
+    }
+    EXPECT_EQ(shown.packed_bytes(), 0U);
+}
+
+// Draws every screen fully, as after a boot
+static void draw_all_fully(ShownImages &shown, const std::vector<uint8_t> &image)
+{
+    for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
+    {
+        shown.loaded(screen, image.data(), image.size());
+        shown.drawn(screen, false);
+    }
+}
+
 TEST(ShownImages, NeedsAFullUpdateFirst)
 {
     ShownImages shown;
-    for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
-    {
-        EXPECT_EQ(shown.for_partial(screen), nullptr);
-    }
-    EXPECT_EQ(shown.packed_bytes(), 0U);
+    expect_none_kept(shown);
 }
 
 TEST(ShownImages, KeepsWhatAPanelShowsForItsNextPartialUpdate)
@@ -142,7 +158,7 @@ TEST(ShownImages, KeepsWhatAPanelShowsForItsNextPartialUpdate)
     ShownImages shown;
     const auto image = panel_with_bars(2);
     shown.loaded(1, image.data(), image.size());
-    shown.drawn(false);
+    shown.drawn(1, false);
     ASSERT_NE(shown.for_partial(1), nullptr);
     EXPECT_EQ(shown.for_partial(0), nullptr);
     bool ok = false;
@@ -151,105 +167,23 @@ TEST(ShownImages, KeepsWhatAPanelShowsForItsNextPartialUpdate)
     EXPECT_EQ(shown.packed_bytes(), shown.for_partial(1)->size());
 }
 
-// Draws every screen fully, as after a boot or on a redraw (`redraw`), and
-// finishes that round
-static void draw_all_fully(ShownImages &shown, const std::vector<uint8_t> &image, bool redraw = false)
-{
-    for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
-    {
-        shown.loaded(screen, image.data(), image.size());
-        shown.drawn(false);
-    }
-    shown.round_finished(redraw);
-}
-
-// A round that updates only `screen`, partially
-static void partial_round(ShownImages &shown, std::size_t screen, const std::vector<uint8_t> &image)
-{
-    ASSERT_NE(shown.for_partial(screen), nullptr);
-    shown.loaded(screen, image.data(), image.size());
-    shown.drawn(true);
-    shown.round_finished(false);
-}
-
-static void expect_full_round(const ShownImages &shown, bool full)
-{
-    for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
-    {
-        EXPECT_EQ(shown.for_partial(screen) == nullptr, full) << "screen " << screen + 1;
-    }
-}
-
-TEST(ShownImages, MakesEveryFifthRoundFullOnEveryPanel)
+TEST(ShownImages, MakesEveryFifthUpdateAFullOne)
 {
     ShownImages shown;
     const auto image = panel_with_bars(1);
-    draw_all_fully(shown, image);
-    // Only screen 1 changes in these rounds, but they count for every panel
-    for (int i = 0; i < ShownImages::PARTIAL_ROUNDS_BEFORE_FULL; i++)
+    shown.loaded(0, image.data(), image.size());
+    shown.drawn(0, false);
+    for (int i = 0; i < ShownImages::PARTIALS_BEFORE_FULL; i++)
     {
-        expect_full_round(shown, false);
-        partial_round(shown, 0, image);
+        ASSERT_NE(shown.for_partial(0), nullptr) << "partial update " << i + 1;
+        shown.loaded(0, image.data(), image.size());
+        shown.drawn(0, true);
     }
-    expect_full_round(shown, true);
-
-    // The full round changes screen 2 only; the others keep their images,
-    // and the count starts again for all three
-    shown.loaded(1, image.data(), image.size());
-    shown.drawn(false);
-    EXPECT_EQ(shown.for_partial(1), nullptr) << "until the round is over";
-    EXPECT_NE(shown.kept(1), nullptr) << "though its image is kept";
-    shown.round_finished(false);
-    expect_full_round(shown, false);
-    EXPECT_EQ(shown.kept(1), shown.for_partial(1));
-}
-
-TEST(ShownImages, CountsOnlyRoundsWithPartialUpdates)
-{
-    ShownImages shown;
-    const auto image = panel_with_bars(2);
-    for (int i = 0; i < ShownImages::PARTIAL_ROUNDS_BEFORE_FULL + 2; i++)
-    {
-        draw_all_fully(shown, image);
-    }
-    // Rounds that drew nothing (failed downloads) don't count either
-    shown.round_finished(false);
-    expect_full_round(shown, false);
-}
-
-TEST(ShownImages, KeepsAFullRoundDueUntilItDrawsSomething)
-{
-    ShownImages shown;
-    const auto image = panel_with_bars(2);
-    draw_all_fully(shown, image);
-    for (int i = 0; i < ShownImages::PARTIAL_ROUNDS_BEFORE_FULL; i++)
-    {
-        partial_round(shown, 2, image);
-    }
-    shown.round_finished(false);
-    expect_full_round(shown, true);
-
-    // Nor does a panel that loaded its image but didn't draw it
-    shown.loaded(1, image.data(), image.size());
-    shown.forget(1);
-    shown.round_finished(false);
-    expect_full_round(shown, true);
-}
-
-TEST(ShownImages, StartsTheCountAgainOnARedraw)
-{
-    ShownImages shown;
-    const auto image = panel_with_bars(3);
-    draw_all_fully(shown, image);
-    partial_round(shown, 0, image);
-    partial_round(shown, 1, image);
-    draw_all_fully(shown, image, true);
-    for (int i = 0; i < ShownImages::PARTIAL_ROUNDS_BEFORE_FULL; i++)
-    {
-        expect_full_round(shown, false);
-        partial_round(shown, 0, image);
-    }
-    expect_full_round(shown, true);
+    EXPECT_EQ(shown.for_partial(0), nullptr);
+    // The full update starts the count again
+    shown.loaded(0, image.data(), image.size());
+    shown.drawn(0, false);
+    EXPECT_NE(shown.for_partial(0), nullptr);
 }
 
 TEST(ShownImages, DropsAnImageThatDoesntFitBesideTheOthers)
@@ -264,7 +198,7 @@ TEST(ShownImages, DropsAnImageThatDoesntFitBesideTheOthers)
     for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
     {
         shown.loaded(screen, busy.data(), busy.size());
-        shown.drawn(false);
+        shown.drawn(screen, false);
     }
     EXPECT_NE(shown.for_partial(0), nullptr);
     EXPECT_NE(shown.for_partial(1), nullptr);
@@ -273,36 +207,22 @@ TEST(ShownImages, DropsAnImageThatDoesntFitBesideTheOthers)
 
     // A panel's own old image doesn't count against its new one
     shown.loaded(1, busy.data(), busy.size());
-    shown.drawn(false);
+    shown.drawn(1, false);
     EXPECT_NE(shown.for_partial(1), nullptr);
 }
 
 TEST(ShownImages, ForgetsEveryPanel)
 {
     ShownImages shown;
-    const auto image = panel_with_bars(3);
-    draw_all_fully(shown, image);
-    for (int i = 0; i < ShownImages::PARTIAL_ROUNDS_BEFORE_FULL; i++)
-    {
-        partial_round(shown, 0, image);
-    }
+    draw_all_fully(shown, panel_with_bars(3));
     shown.forget();
-    for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
-    {
-        EXPECT_EQ(shown.for_partial(screen), nullptr);
-    }
-    EXPECT_EQ(shown.packed_bytes(), 0U);
-
-    // The count starts again too
-    draw_all_fully(shown, image);
-    expect_full_round(shown, false);
+    expect_none_kept(shown);
 }
 
 TEST(ShownImages, ForgetsOnePanel)
 {
     ShownImages shown;
-    const auto image = panel_with_bars(3);
-    draw_all_fully(shown, image);
+    draw_all_fully(shown, panel_with_bars(3));
     shown.forget(1);
     // Fatal: both are dereferenced below
     ASSERT_NE(shown.for_partial(0), nullptr);

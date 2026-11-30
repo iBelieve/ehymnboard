@@ -214,72 +214,49 @@ bool unpack_pixel_runs(const std::vector<uint8_t> &packed, std::size_t size,
     return out.finish();
 }
 
-bool ShownImages::full_round() const
-{
-    return partial_rounds_ >= PARTIAL_ROUNDS_BEFORE_FULL;
-}
-
 const std::vector<uint8_t> *ShownImages::for_partial(std::size_t screen) const
 {
-    return full_round() ? nullptr : kept(screen);
+    const auto &shown = screens_.at(screen);
+    if (!shown.packed || shown.partials >= PARTIALS_BEFORE_FULL)
+    {
+        return nullptr;
+    }
+    return &*shown.packed;
 }
 
-const std::vector<uint8_t> *ShownImages::kept(std::size_t screen) const
+void ShownImages::drawn(std::size_t screen, bool partial)
 {
-    const auto &packed = screens_.at(screen);
-    return packed ? &*packed : nullptr;
-}
-
-void ShownImages::drawn(bool partial)
-{
-    round_drew_ = true;
-    round_partial_ = round_partial_ || partial;
+    auto &shown = screens_.at(screen);
+    shown.partials = partial ? shown.partials + 1 : 0;
 }
 
 void ShownImages::loaded(std::size_t screen, const uint8_t *image, std::size_t size)
 {
-    auto &packed = screens_.at(screen);
+    auto &shown = screens_.at(screen);
     // Freed first, so the old and new images are never both held
-    packed.reset();
-    packed = pack_pixel_runs(image, size, BUDGET_BYTES - packed_bytes());
-}
-
-void ShownImages::round_finished(bool redraw)
-{
-    if (redraw || (full_round() && round_drew_))
-    {
-        partial_rounds_ = 0;
-    }
-    else if (round_partial_)
-    {
-        partial_rounds_++;
-    }
-    round_drew_ = false;
-    round_partial_ = false;
+    shown.packed.reset();
+    shown.packed = pack_pixel_runs(image, size, BUDGET_BYTES - packed_bytes());
 }
 
 void ShownImages::forget()
 {
-    for (auto &packed : screens_)
+    for (auto &shown : screens_)
     {
-        packed.reset();
+        shown = Shown{};
     }
-    partial_rounds_ = 0;
-    round_drew_ = false;
-    round_partial_ = false;
 }
 
 void ShownImages::forget(std::size_t screen)
 {
-    screens_.at(screen).reset();
+    screens_.at(screen) = Shown{};
 }
 
 std::size_t ShownImages::packed_bytes() const
 {
     std::size_t bytes = 0;
-    for (const auto &packed : screens_)
+    for (const auto &shown : screens_)
     {
-        bytes += packed ? packed->size() : 0;
+        bytes += shown.packed ? shown.packed->size() : 0;
     }
     return bytes;
 }

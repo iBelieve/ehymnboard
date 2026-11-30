@@ -115,12 +115,9 @@ so the board keeps what each panel shows, packed as runs of pixels
 (`src/shown_images.cpp`): a screen of hymn numbers packs to a few KB, and
 all three get at most 20 KB of RAM, which leaves TLS the spare heap it needs. An image that doesn't fit is let go and
 that panel's next update is a full one. So is the first update after a boot
-or after the server turns the option on, and the nightly `redraw`. To clear
-any ghosting, every fifth round of updates (one per change of the lines, and
-one per retry of a failed download) is full:
-the count is one for all three panels, so the panels that round changes flash
-together, and the ones it doesn't change stay as they are. A redraw that drew
-starts that count again. Older firmware ignores the option.
+or after the server turns the option on, every fifth update (to clear any
+ghosting), and the nightly `redraw`, which also starts that count again. Older
+firmware ignores the option.
 
 ### Updating the panels together
 

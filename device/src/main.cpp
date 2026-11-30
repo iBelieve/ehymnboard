@@ -199,12 +199,8 @@ struct Round
     // The screens whose download failed
     std::array<bool, SCREEN_COUNT> failed{};
     std::array<Loaded, SCREEN_COUNT> loaded{};
-    // Whether a panel didn't draw its new image for the first time, so it's
-    // downloaded and drawn again at once
-    bool retry_now = false;
-    // Whether any screen was redrawn (a redraw's image drawn, so a full
-    // update), shown anew, or got an answer at all (a new image or a 304)
-    bool redrawing = false;
+    // Whether any screen was shown anew, or got an answer at all (a new image
+    // or a 304)
     bool updated = false;
     bool answered = false;
 };
@@ -372,12 +368,11 @@ static bool draw_loaded(Screens &screens, Round &round)
     return true;
 }
 
-// Logs whether the image just drawn on screen `i` was kept for partial updates
+// Logs whether screen `i`'s next update can be a partial one, from the image
+// it just drew
 static void log_kept(const ShownImages &images, std::size_t i)
 {
-    // Whether the next update is partial depends on the round too, which
-    // isn't over yet
-    const auto *kept = images.kept(i);
+    const auto *kept = images.for_partial(i);
     if (kept != nullptr)
     {
         printf("Screen %d's image kept for partial refresh (%u bytes packed, %u in all)\n", static_cast<int>(i + 1),
@@ -385,8 +380,7 @@ static void log_kept(const ShownImages &images, std::size_t i)
     }
     else
     {
-        printf("Screen %d's image doesn't fit beside the others: its next update is a full one\n",
-               static_cast<int>(i + 1));
+        printf("Screen %d's next update is a full one\n", static_cast<int>(i + 1));
     }
 }
 
@@ -411,7 +405,6 @@ static void note_undrawn(Screens &screens, std::size_t i, Round &round)
     {
         printf("Screen %d didn't draw its image, trying again with a full update\n", screen_id);
         screens.drawing_again.at(i) = true;
-        round.retry_now = true;
         return;
     }
     printf("Screen %d didn't draw its image again: what it shows is unknown\n", screen_id);
@@ -435,12 +428,9 @@ static void note_drawn(Screens &screens, Round &round)
             note_undrawn(screens, i, round);
             continue;
         }
-        // Only a redraw that drew starts the count of partial rounds again:
-        // one whose download failed (and may be given up) cleared no ghosting
-        round.redrawing = round.redrawing || loaded.redraw;
         if (screens.partial_refresh)
         {
-            screens.images.drawn(loaded.partial);
+            screens.images.drawn(i, loaded.partial);
             log_kept(screens.images, i);
         }
         now_shows(screens, i, loaded.etag, loaded.wanted, loaded.redraw, round);
@@ -478,16 +468,6 @@ static bool update_screens(Board &board)
     note_drawn(screens, round);
 
     note_failures(screens, round.failed);
-    if (screens.partial_refresh)
-    {
-        // A panel drawn again at once belongs to this round: its second go
-        // mustn't count as a round of its own (as the full round, if that's
-        // due, which the panels this one changed would then miss)
-        if (!round.retry_now)
-        {
-            screens.images.round_finished(round.redrawing);
-        }
-    }
 
     if (round.updated)
     {
