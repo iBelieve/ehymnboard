@@ -150,7 +150,8 @@ about 20 mA a panel.
 The board checks that a panel really drew: the controller raises BUSY a
 moment after the update's command, and a panel that isn't connected never
 does, so the board waits up to 100 ms for BUSY to go high before waiting for it to
-go low. A panel that didn't draw (BUSY never went high, or went low far too
+go low. After BUSY goes low it waits 20 ms more before the next command or cutting
+the panel's power, as Waveshare's drivers do. A panel that didn't draw (BUSY never went high, or went low far too
 soon) is downloaded and drawn again at once, with a full update. If that
 fails too, what the panel shows is unknown (it may show neither image): the
 board reports that screen as never drawn (`-` in `shown`), so its next update

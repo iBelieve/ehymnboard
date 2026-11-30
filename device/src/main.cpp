@@ -185,9 +185,11 @@ struct Loaded
     std::string etag;
     std::string wanted;
     bool redraw = false;
-    // Whether the panel started its update, has finished it, and how it went
+    // Whether the panel started its update, has finished it, how that went,
+    // and whether it's switched off again
     bool started = false;
     bool done = false;
+    bool off = false;
     PanelUpdate result = PanelUpdate::NO_RESPONSE;
 };
 
@@ -288,7 +290,8 @@ static void load_screen(Screens &screens, std::size_t i, Round &round)
 }
 
 // Notes how the update of each panel started this round went once it's over,
-// switching the panel off. True while any is still updating.
+// and switches the panel off after the moment Waveshare's drivers wait (see
+// Waveshare13K::settled). True while any is still updating or settling.
 static bool poll_updates(Screens &screens, Round &round)
 {
     bool any_updating = false;
@@ -296,18 +299,27 @@ static bool poll_updates(Screens &screens, Round &round)
     {
         auto &loaded = round.loaded.at(i);
         auto &panel = *screens.panels.at(i);
-        if (!loaded.started || loaded.done)
+        if (!loaded.started || loaded.off)
         {
             continue;
         }
-        if (panel.updating())
+        if (!loaded.done && panel.updating())
         {
             any_updating = true;
             continue;
         }
-        loaded.result = panel.updateEnded();
-        loaded.done = true;
+        if (!loaded.done)
+        {
+            loaded.result = panel.updateEnded();
+            loaded.done = true;
+        }
+        if (!panel.settled())
+        {
+            any_updating = true;
+            continue;
+        }
         panel.shutdown();
+        loaded.off = true;
     }
     return any_updating;
 }

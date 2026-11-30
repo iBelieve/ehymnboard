@@ -44,6 +44,8 @@ static constexpr uint8_t PARTIAL_VCOM = 0x18;
 // waits that long instead of reading BUSY)
 static constexpr uint32_t RESET_SETTLE_MS = 20;
 static constexpr uint32_t SWRESET_MS = 10;
+// And after BUSY goes low, all three of Waveshare's drivers wait 20 ms more
+static constexpr uint32_t IDLE_SETTLE_MS = 20;
 // A display update keeps BUSY high for seconds (a full one) or about half a
 // second (a partial one). If it isn't high within this long of the master
 // activation, the panel didn't start the update: it missed a command, or
@@ -242,12 +244,18 @@ bool Waveshare13K::updating()
     return busy.isHigh();
 }
 
+bool Waveshare13K::settled() const
+{
+    return now_ms() - update_ended_ms >= IDLE_SETTLE_MS;
+}
+
 // BUSY going low again far too soon means the panel didn't draw. Otherwise
 // the board would cut the panel's power at once, cutting the update short,
 // and think it had drawn.
 PanelUpdate Waveshare13K::updateEnded()
 {
-    const auto took = now_ms() - update_started_ms;
+    update_ended_ms = now_ms();
+    const auto took = update_ended_ms - update_started_ms;
     printf("[%d] --> The update took %u ms\n", id, static_cast<unsigned>(took));
     if (took < (partial ? PARTIAL_UPDATE_MIN_MS : FULL_UPDATE_MIN_MS))
     {
@@ -281,7 +289,16 @@ void Waveshare13K::sendData(const uint8_t *data, size_t len)
     cs.set(HIGH);
 }
 
+// Waits for BUSY to go low, then a moment more, as all three of Waveshare's
+// epd13in3k drivers do (ReadBusy), before the next command or cutting the
+// panel's power
 void Waveshare13K::waitUntilIdle()
+{
+    waitWhileBusy();
+    sleep_ms(IDLE_SETTLE_MS);
+}
+
+void Waveshare13K::waitWhileBusy()
 {
     printf("[%d] --> Waiting for display to go idle...\n", id);
     int count = 0;

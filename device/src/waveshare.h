@@ -100,6 +100,11 @@ class Waveshare13K
     // anything
     PanelUpdate updateEnded();
 
+    // Whether the panel has had its moment after the update ended
+    // (updateEnded), as Waveshare's drivers wait 20 ms after BUSY goes low
+    // before the next command or cutting the panel's power
+    bool settled() const;
+
   private:
     void setRamCounters();
     void loadPartialWaveform();
@@ -109,6 +114,7 @@ class Waveshare13K
     void sendData(const uint8_t *data, size_t len);
 
     void waitUntilIdle();
+    void waitWhileBusy();
     bool waitForBusy();
 
     void hardwareReset();
@@ -124,6 +130,7 @@ class Waveshare13K
     // The update loaded, and when it started
     bool partial = false;
     uint32_t update_started_ms = 0;
+    uint32_t update_ended_ms = 0;
     // Every panel, the newest first, for shutdownAll()
     static inline Waveshare13K *first_panel = nullptr;
     Waveshare13K *const next_panel;
