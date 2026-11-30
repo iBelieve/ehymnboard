@@ -162,6 +162,39 @@ static bool any_needs_drawing(const Screens &screens)
     return false;
 }
 
+// Whether a partial refresh of screen `i` is out of the question: a redraw,
+// its fifth update in a row, or what it shows isn't kept
+static bool needs_full(const Screens &screens, std::size_t i)
+{
+    return screens.redraw.at(i) || screens.images.for_partial(i) == nullptr;
+}
+
+// Whether every update in this round must be a full one. Full and partial
+// updates aren't mixed in a round, so the panels it changes flash together:
+// one that needs a full update makes them all full (Michael's choice,
+// 2026-11-30). Each panel keeps its own count of partial updates, and the
+// panels the round doesn't change stay as they are.
+static bool full_round(const Screens &screens)
+{
+    for (std::size_t i = 0; i < SCREEN_COUNT; i++)
+    {
+        if (needs_drawing(screens, i) && needs_full(screens, i))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether this round, its updates full ones if `full`, draws screen `i`. A
+// screen that a state message serviced mid-round asks for, and that needs a
+// full update while the round's are partial, waits for the next round, so as
+// not to mix them.
+static bool in_round(const Screens &screens, std::size_t i, bool full)
+{
+    return needs_drawing(screens, i) && (full || !screens.partial_refresh || !needs_full(screens, i));
+}
+
 // After a round of downloads: when to try the failed ones again, and whether
 // downloads keep failing. Only a screen that still wants a new image counts
 // as failing (a state message serviced meanwhile may have made it unwanted,
@@ -208,9 +241,7 @@ static void note_failures(Screens &screens, const std::array<bool, SCREEN_COUNT>
 static void remember_drawn(ShownImages &images, std::size_t i, bool partial)
 {
     images.drawn(i, image_buffer.data(), image_buffer.size(), partial);
-    // Whether the next update is partial depends on the round too, which
-    // isn't over yet
-    const auto *kept = images.kept(i);
+    const auto *kept = images.for_partial(i);
     if (kept != nullptr)
     {
         printf("Screen %d's image kept for partial refresh (%u bytes packed, %u in all)\n", static_cast<int>(i + 1),
@@ -218,8 +249,7 @@ static void remember_drawn(ShownImages &images, std::size_t i, bool partial)
     }
     else
     {
-        printf("Screen %d's image doesn't fit beside the others: its next update is a full one\n",
-               static_cast<int>(i + 1));
+        printf("Screen %d's next update is a full one\n", static_cast<int>(i + 1));
     }
 }
 
@@ -232,29 +262,25 @@ static bool update_screens(Board &board)
     auto &screens = board.screens;
     bool any_updated = false;
     bool any_answered = false;
-    // Whether a redraw's image was drawn (a full update of that panel)
-    bool redrawing = false;
     // The screens whose download failed this time
     std::array<bool, SCREEN_COUNT> failed{};
+    const bool full = screens.partial_refresh && full_round(screens);
 
     for (std::size_t i = 0; i < SCREEN_COUNT; i++)
     {
-        if (!needs_drawing(screens, i))
+        if (!in_round(screens, i, full))
         {
             continue;
         }
         std::string etag = screens.shown.at(i);
         const bool redraw = screens.redraw.at(i);
-        const auto *old = screens.partial_refresh && !redraw ? screens.images.for_partial(i) : nullptr;
+        const auto *old = screens.partial_refresh && !full ? screens.images.for_partial(i) : nullptr;
         bool partial = false;
         const auto ret = refresh_screen(static_cast<int>(i + 1), *screens.panels.at(i), etag, redraw, old, partial);
         if (ret == FetchImageResult::NEW_IMAGE && screens.partial_refresh)
         {
             remember_drawn(screens.images, i, partial);
         }
-        // Only a redraw that drew starts the count of partial rounds again:
-        // one whose download failed (and may be given up) cleared no ghosting
-        redrawing = redrawing || (redraw && ret == FetchImageResult::NEW_IMAGE);
         if (ret == FetchImageResult::NEW_IMAGE || ret == FetchImageResult::NO_CHANGE)
         {
             // A redraw of the same image has nothing new to save
@@ -282,10 +308,6 @@ static bool update_screens(Board &board)
     tls_log_memory();
 
     note_failures(screens, failed);
-    if (screens.partial_refresh)
-    {
-        screens.images.round_finished(redrawing);
-    }
 
     if (any_updated)
     {
