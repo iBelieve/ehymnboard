@@ -49,8 +49,10 @@ inline constexpr std::size_t UNPACK_CHUNK_BYTES = 512;
 bool unpack_pixel_runs(const std::vector<uint8_t> &packed, std::size_t size,
                        const std::function<void(const uint8_t *chunk, std::size_t length)> &sink);
 
-// The packed image on each panel, and how many partial updates it has had
-// since its last full one
+// The packed image on each panel, and how many rounds of updates (passes over
+// the panels that need drawing: one for each change of the lines, and one for
+// each retry after a download or a panel failed) have had partial ones since
+// the last full round
 class ShownImages
 {
   public:
@@ -58,20 +60,32 @@ class ShownImages
     // still has the 24 KB of spare heap the emulator's tests ask for at its
     // peak (about 46 KB is free there without the images)
     static constexpr std::size_t BUDGET_BYTES = 20 * 1024;
-    // Partial updates leave a little ghosting behind, so every fifth update
-    // of a panel is a full one (Waveshare's manual says to fully refresh
-    // after about five partial ones)
-    static constexpr int PARTIALS_BEFORE_FULL = 4;
+    // Partial updates leave a little ghosting behind, so every fifth round
+    // of updates is a full one (Waveshare's manual says to fully refresh
+    // after about five partial updates). The count is one for all three
+    // panels, so the panels a full round changes all flash together, rather
+    // than each on its own fifth update (Michael's choice, 2026-11-29). A
+    // panel the full round doesn't change keeps its image, as it must.
+    static constexpr int PARTIAL_ROUNDS_BEFORE_FULL = 4;
 
     // The packed image a partial update of `screen` would start from, or
     // nothing if its next update must be a full one: what it shows isn't
-    // known (since boot, or it didn't fit the budget), or it's had
-    // PARTIALS_BEFORE_FULL partial updates in a row
+    // known (since boot, or it didn't fit the budget), or this is a full
+    // round (PARTIAL_ROUNDS_BEFORE_FULL rounds have had partial updates)
     const std::vector<uint8_t> *for_partial(std::size_t screen) const;
+
+    // The packed image `screen` shows, or nothing if that isn't known, in a
+    // full round too
+    const std::vector<uint8_t> *kept(std::size_t screen) const;
 
     // `screen` now shows `image` (`size` bytes), after a partial update or a
     // full one. Keeps it packed if it fits the budget beside the others.
     void drawn(std::size_t screen, const uint8_t *image, std::size_t size, bool partial);
+
+    // A round of updates is over. It counts toward the next full round if it
+    // updated a panel partially; a full round that drew something, or a
+    // redraw (`redraw`: every panel fully updated), starts the count again.
+    void round_finished(bool redraw);
 
     // Forgets every panel's image, freeing their memory: partial refresh was
     // turned off, so the next update of each is a full one
@@ -81,10 +95,12 @@ class ShownImages
     std::size_t packed_bytes() const;
 
   private:
-    struct Shown
-    {
-        std::optional<std::vector<uint8_t>> packed;
-        int partials = 0;
-    };
-    std::array<Shown, SCREEN_COUNT> screens_;
+    bool full_round() const;
+
+    std::array<std::optional<std::vector<uint8_t>>, SCREEN_COUNT> screens_;
+    // Rounds with partial updates since the last full one
+    int partial_rounds_ = 0;
+    // What the round under way has drawn
+    bool round_drew_ = false;
+    bool round_partial_ = false;
 };

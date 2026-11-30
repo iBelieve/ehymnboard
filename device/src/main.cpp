@@ -208,7 +208,9 @@ static void note_failures(Screens &screens, const std::array<bool, SCREEN_COUNT>
 static void remember_drawn(ShownImages &images, std::size_t i, bool partial)
 {
     images.drawn(i, image_buffer.data(), image_buffer.size(), partial);
-    const auto *kept = images.for_partial(i);
+    // Whether the next update is partial depends on the round too, which
+    // isn't over yet
+    const auto *kept = images.kept(i);
     if (kept != nullptr)
     {
         printf("Screen %d's image kept for partial refresh (%u bytes packed, %u in all)\n", static_cast<int>(i + 1),
@@ -216,7 +218,8 @@ static void remember_drawn(ShownImages &images, std::size_t i, bool partial)
     }
     else
     {
-        printf("Screen %d's next update is a full one\n", static_cast<int>(i + 1));
+        printf("Screen %d's image doesn't fit beside the others: its next update is a full one\n",
+               static_cast<int>(i + 1));
     }
 }
 
@@ -229,6 +232,8 @@ static bool update_screens(Board &board)
     auto &screens = board.screens;
     bool any_updated = false;
     bool any_answered = false;
+    // Whether a redraw's image was drawn (a full update of that panel)
+    bool redrawing = false;
     // The screens whose download failed this time
     std::array<bool, SCREEN_COUNT> failed{};
 
@@ -247,6 +252,9 @@ static bool update_screens(Board &board)
         {
             remember_drawn(screens.images, i, partial);
         }
+        // Only a redraw that drew starts the count of partial rounds again:
+        // one whose download failed (and may be given up) cleared no ghosting
+        redrawing = redrawing || (redraw && ret == FetchImageResult::NEW_IMAGE);
         if (ret == FetchImageResult::NEW_IMAGE || ret == FetchImageResult::NO_CHANGE)
         {
             // A redraw of the same image has nothing new to save
@@ -274,6 +282,10 @@ static bool update_screens(Board &board)
     tls_log_memory();
 
     note_failures(screens, failed);
+    if (screens.partial_refresh)
+    {
+        screens.images.round_finished(redrawing);
+    }
 
     if (any_updated)
     {

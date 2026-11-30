@@ -214,39 +214,63 @@ bool unpack_pixel_runs(const std::vector<uint8_t> &packed, std::size_t size,
     return out.finish();
 }
 
+bool ShownImages::full_round() const
+{
+    return partial_rounds_ >= PARTIAL_ROUNDS_BEFORE_FULL;
+}
+
 const std::vector<uint8_t> *ShownImages::for_partial(std::size_t screen) const
 {
-    const auto &shown = screens_.at(screen);
-    if (!shown.packed || shown.partials >= PARTIALS_BEFORE_FULL)
-    {
-        return nullptr;
-    }
-    return &*shown.packed;
+    return full_round() ? nullptr : kept(screen);
+}
+
+const std::vector<uint8_t> *ShownImages::kept(std::size_t screen) const
+{
+    const auto &packed = screens_.at(screen);
+    return packed ? &*packed : nullptr;
 }
 
 void ShownImages::drawn(std::size_t screen, const uint8_t *image, std::size_t size, bool partial)
 {
-    auto &shown = screens_.at(screen);
-    shown.partials = partial ? shown.partials + 1 : 0;
+    round_drew_ = true;
+    round_partial_ = round_partial_ || partial;
+    auto &packed = screens_.at(screen);
     // Freed first, so the old and new images are never both held
-    shown.packed.reset();
-    shown.packed = pack_pixel_runs(image, size, BUDGET_BYTES - packed_bytes());
+    packed.reset();
+    packed = pack_pixel_runs(image, size, BUDGET_BYTES - packed_bytes());
+}
+
+void ShownImages::round_finished(bool redraw)
+{
+    if (redraw || (full_round() && round_drew_))
+    {
+        partial_rounds_ = 0;
+    }
+    else if (round_partial_)
+    {
+        partial_rounds_++;
+    }
+    round_drew_ = false;
+    round_partial_ = false;
 }
 
 void ShownImages::forget()
 {
-    for (auto &shown : screens_)
+    for (auto &packed : screens_)
     {
-        shown = Shown{};
+        packed.reset();
     }
+    partial_rounds_ = 0;
+    round_drew_ = false;
+    round_partial_ = false;
 }
 
 std::size_t ShownImages::packed_bytes() const
 {
     std::size_t bytes = 0;
-    for (const auto &shown : screens_)
+    for (const auto &packed : screens_)
     {
-        bytes += shown.packed ? shown.packed->size() : 0;
+        bytes += packed ? packed->size() : 0;
     }
     return bytes;
 }
