@@ -249,9 +249,7 @@ static void note_failures(Screens &screens, const std::array<bool, SCREEN_COUNT>
 static void remember_drawn(ShownImages &images, std::size_t i, bool partial)
 {
     images.drawn(i, image_buffer.data(), image_buffer.size(), partial);
-    // Whether the next update is partial depends on the round too, which
-    // isn't over yet
-    const auto *kept = images.kept(i);
+    const auto *kept = images.for_partial(i);
     if (kept != nullptr)
     {
         printf("Screen %d's image kept for partial refresh (%u bytes packed, %u in all)\n", static_cast<int>(i + 1),
@@ -259,8 +257,7 @@ static void remember_drawn(ShownImages &images, std::size_t i, bool partial)
     }
     else
     {
-        printf("Screen %d's image doesn't fit beside the others: its next update is a full one\n",
-               static_cast<int>(i + 1));
+        printf("Screen %d's next update is a full one\n", static_cast<int>(i + 1));
     }
 }
 
@@ -272,9 +269,8 @@ struct Round
 {
     // The screens whose download failed
     std::array<bool, SCREEN_COUNT> failed{};
-    // Whether any screen was redrawn (a redraw's image drawn, so a full
-    // update), shown anew, or got an answer at all (a new image or a 304)
-    bool redrawing = false;
+    // Whether any screen was shown anew, or got an answer at all (a new
+    // image or a 304)
     bool updated = false;
     bool answered = false;
 };
@@ -313,9 +309,6 @@ static void update_screen(Screens &screens, std::size_t i, Round &round)
         round.answered = true;
         return;
     }
-    // Only a redraw that drew starts the count of partial rounds again: one
-    // whose download failed (and may be given up) cleared no ghosting
-    round.redrawing = round.redrawing || (redraw && ret == FetchImageResult::NEW_IMAGE);
     if (ret == FetchImageResult::NEW_IMAGE && screens.partial_refresh)
     {
         remember_drawn(screens.images, i, drawn == Drawn::PARTIAL);
@@ -358,10 +351,6 @@ static bool update_screens(Board &board)
     tls_log_memory();
 
     note_failures(screens, round.failed);
-    if (screens.partial_refresh)
-    {
-        screens.images.round_finished(round.redrawing);
-    }
 
     if (round.updated)
     {
