@@ -44,6 +44,8 @@ static constexpr uint8_t PARTIAL_VCOM = 0x18;
 // waits that long instead of reading BUSY)
 static constexpr uint32_t RESET_SETTLE_MS = 20;
 static constexpr uint32_t SWRESET_MS = 10;
+// And after BUSY goes low, all three of Waveshare's drivers wait 20 ms more
+static constexpr uint32_t IDLE_SETTLE_MS = 20;
 // A display update keeps BUSY high for seconds (a full one) or about half a
 // second (a partial one). If it isn't high within this long of the master
 // activation, the panel didn't start the update: it missed a command, or
@@ -236,7 +238,16 @@ void Waveshare13K::sendData(const uint8_t *data, size_t len)
     cs.set(HIGH);
 }
 
+// Waits for BUSY to go low, then a moment more, as all three of Waveshare's
+// epd13in3k drivers do (ReadBusy), before the next command or cutting the
+// panel's power
 void Waveshare13K::waitUntilIdle()
+{
+    waitWhileBusy();
+    sleep_ms(IDLE_SETTLE_MS);
+}
+
+void Waveshare13K::waitWhileBusy()
 {
     printf("[%d] --> Waiting for display to go idle...\n", id);
     int count = 0;
@@ -285,8 +296,9 @@ PanelUpdate Waveshare13K::waitForUpdate(uint32_t min_busy_ms)
         return PanelUpdate::NO_RESPONSE;
     }
     const auto started = now_ms();
-    waitUntilIdle();
+    waitWhileBusy();
     const auto took = now_ms() - started;
+    sleep_ms(IDLE_SETTLE_MS);
     printf("[%d] --> The update took %u ms\n", id, static_cast<unsigned>(took));
     if (took < min_busy_ms)
     {

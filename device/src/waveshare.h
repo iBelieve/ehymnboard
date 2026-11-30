@@ -83,6 +83,7 @@ class Waveshare13K
     void sendData(const uint8_t *data, size_t len);
 
     void waitUntilIdle();
+    void waitWhileBusy();
     bool waitForBusy();
     PanelUpdate waitForUpdate(uint32_t min_busy_ms);
 
