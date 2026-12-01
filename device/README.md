@@ -120,7 +120,9 @@ ghosting), and the nightly `redraw`, which also starts that count again. Each
 panel keeps its own count, but full and partial updates aren't mixed in one
 round of updates: if one of the panels a change of the lines updates needs a
 full update, they all get one and flash together. Panels the change doesn't
-update stay as they are. Older firmware ignores the option.
+update stay as they are. A change that arrives while the board is drawing
+another waits for it to finish, so its own panels go together too. Older
+firmware ignores the option.
 
 The upgrade request carries the same query string as every other request
 (`device_id`, `saved_state_writes`, `watchdog_caused_reboot`,
