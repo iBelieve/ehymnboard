@@ -240,7 +240,7 @@ settings; it checks only the live server, so check a new one the same way
 before moving to it. To add a root, append it with a `# Name:` line and
 release firmware before the server switches.
 
-A full handshake beside the open socket peaks at about 45 KB of the 88 KB
+A full handshake beside the open socket peaks at about 45 KB of the 165 KB
 heap (the board logs `TLS: heap …` after each round of downloads). lwIP's
 TCP window holds a whole 16 KB TLS record, which mbedTLS needs before it can
 decrypt any of it.

@@ -111,8 +111,7 @@ function changeAll(emu: Emulator) {
 function bootPartial() {
   const emu = boot();
   emu.server.partialRefresh = true;
-  // Images like the server's, which pack small (the emulator's own test
-  // images are patterns that don't fit the budget)
+  // Images like the server's: large digits on white (see hymn)
   for (const screen of [1, 2, 3]) {
     emu.server.images.set(screen, { etag: `h0-${screen}`, body: hymn(0) });
   }

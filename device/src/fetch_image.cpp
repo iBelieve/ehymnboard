@@ -48,6 +48,8 @@ struct FetchImageHttpRequest
     u32_t status_code = 0;
     // The body's Content-Length, if the server sent one
     u32_t content_length = NO_CONTENT_LENGTH;
+    // Set once fetch_image has given up waiting: what still arrives is dropped
+    bool abandoned = false;
 
     // Captured from the response headers; only adopted by the caller once
     // the full image body has been received.
@@ -96,12 +98,12 @@ static err_t on_http_data_received(void *arg, struct altcp_pcb *conn, struct pbu
     const auto *req = static_cast<const FetchImageHttpRequest *>(arg);
 
     image_bytes_received += p->tot_len;
-    // Kept only if the server said how long it is, no longer than an image
-    // may take, and then allocated once, at that size, so the vector never
-    // takes twice that while growing. Otherwise (or past that length), keep
-    // accepting (and dropping) data so the connection finishes; fetch_image
-    // rejects the image afterwards
-    if (req->content_length <= MAX_PACKED_IMAGE_BYTES && image_bytes_received <= req->content_length)
+    // Kept only while fetch_image waits for it, if the server said how long
+    // it is, no longer than an image may take, and then allocated once, at
+    // that size, so the vector never takes twice that while growing.
+    // Otherwise (or past that length), keep accepting (and dropping) data so
+    // the connection finishes; fetch_image rejects the image afterwards
+    if (!req->abandoned && req->content_length <= MAX_PACKED_IMAGE_BYTES && image_bytes_received <= req->content_length)
     {
         download.reserve(req->content_length);
         const auto at = download.size();
@@ -186,6 +188,12 @@ FetchImageResult fetch_image(int image, std::string &etag, bool redraw, std::vec
         if (absolute_time_diff_us(request_start, get_absolute_time()) > 60LL * 1000 * 1000)
         {
             printf("Fetch image HTTP request timed out after 60s waiting for completion\n");
+            // httpc can still deliver the rest: drop it, rather than hold up
+            // to MAX_PACKED_IMAGE_BYTES until the next download
+            cyw43_arch_lwip_begin();
+            req.abandoned = true;
+            discard_download();
+            cyw43_arch_lwip_end();
             return FetchImageResult::ERROR;
         }
     }
