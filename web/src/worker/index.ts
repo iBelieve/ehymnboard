@@ -1,7 +1,16 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import type { BoardState, DeviceStatusParams, Viewer } from "../shared/api";
-import { EMPTY_LINES, isLines, SCREEN_COUNT, trimLines } from "../shared/screen";
-import { packPixelRuns } from "../shared/pixel-runs";
+import { getFont } from "../shared/font";
+import { BOARD_MAX_PACKED_BYTES, packPixelRuns } from "../shared/pixel-runs";
+import { renderScreen } from "../shared/render";
+import {
+  EMPTY_LINES,
+  isLines,
+  linesForScreen,
+  SCREEN_COUNT,
+  trimLines,
+  type Lines,
+} from "../shared/screen";
 import {
   DEVICE_NAMES,
   deviceSortIndex,
@@ -369,6 +378,21 @@ async function getState(env: Env): Promise<BoardState> {
   };
 }
 
+/**
+ * The first screen (from 1) whose image packs to more than a board takes, if
+ * any: it could never reach the boards.
+ */
+function screenTooBigToSend(lines: Lines): number | undefined {
+  const font = getFont();
+  for (let screen = 1; screen <= SCREEN_COUNT; screen++) {
+    const image = renderScreen(font, ...linesForScreen(lines, screen));
+    if (packPixelRuns(image).length > BOARD_MAX_PACKED_BYTES) {
+      return screen;
+    }
+  }
+  return undefined;
+}
+
 app.get("/api/state", requireViewer, async (c) => c.json(await getState(c.env)));
 
 app.put("/api/lines", requireViewer, async (c) => {
@@ -381,7 +405,15 @@ app.put("/api/lines", requireViewer, async (c) => {
   if (lines.some((line) => line.length > MAX_LINE_LENGTH)) {
     return c.text(`Each line is at most ${MAX_LINE_LENGTH} characters\n`, 400);
   }
-  await board(c.env).setLines(trimLines(lines));
+  const trimmed = trimLines(lines);
+  const tooBig = screenTooBigToSend(trimmed);
+  if (tooBig) {
+    return c.text(
+      `Screen ${tooBig}'s lines are too intricate for the boards to download; simplify them\n`,
+      400,
+    );
+  }
+  await board(c.env).setLines(trimmed);
   return c.json(await getState(c.env));
 });
 

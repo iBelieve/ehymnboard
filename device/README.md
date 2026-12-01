@@ -118,12 +118,14 @@ so the board keeps what each panel shows, packed as runs of pixels
 download unpacks to exactly a screen before any panel sees it, unpacks it
 straight into the panel's RAM, and keeps a copy as it came: it never holds an
 81,600-byte image. A screen of hymn numbers packs to a few KB and the busiest
-text to under 28 KB. The board takes up to 32 KB for a download and keeps up
-to 32 KB of images in all, each in a buffer allocated once at boot (a block
-that big allocated later could find the heap too fragmented, and running out
-of memory panics). Together they take 64 KB, where the 81,600-byte image
-buffer and up to 20 KB of packed images they replaced took up to 100 KB. An image that doesn't fit is let go and
-that panel's next update is a full one. So is the first update after a boot
+text found to under 28 KB; the admin refuses lines whose screen would pack
+to more than 32 KB (only contrived ones, like stacks of accents), the most
+the board takes for a download. It keeps up to 32 KB of images in all, each
+in a buffer allocated once at boot (a block that big allocated later could
+find the heap too fragmented, and running out of memory panics). Together
+they take 64 KB, where the 81,600-byte image buffer and up to 20 KB of packed
+images they replaced took up to 100 KB. An image that doesn't fit is let go
+and that panel's next update is a full one. So is the first update after a boot
 or after the server turns the option on, every fifth update (to clear any
 ghosting), and the nightly `redraw`, which also starts that count again. Each
 panel keeps its own count, but full and partial updates aren't mixed in one

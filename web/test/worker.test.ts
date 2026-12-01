@@ -293,6 +293,19 @@ describe("admin API", () => {
     }
   });
 
+  test("rejects lines whose screen would pack to more than a board takes", async () => {
+    const before = await (await get("/api/state", AUTH)).json<BoardState>();
+    // Accents stacked on fraction slashes: under 100 characters, but over
+    // 32 KB packed (see pixel-runs.test.ts)
+    const intricate = "\u2044\u0328\u030a\u2044".repeat(20);
+    const res = await putLines(["1", "2", intricate, intricate, "5", "6"]);
+    expect(res.status).toBe(400);
+    expect(await res.text()).toBe(
+      "Screen 2's lines are too intricate for the boards to download; simplify them\n",
+    );
+    expect(await (await get("/api/state", AUTH)).json<BoardState>()).toEqual(before);
+  });
+
   test("saves trimmed lines and serves the stored screen bits", async () => {
     const res = await putLines([" 123 ", "", "", "", "", "Kyrie"]);
     const state = await res.json<BoardState>();

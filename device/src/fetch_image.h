@@ -33,9 +33,11 @@ enum class FetchImageResult : uint8_t
     ERROR,
 };
 
-// The most a screen's image may take packed. The busiest screens the server's
-// rasterizer draws take under 28 KB (web/test/pixel-runs.test.ts). The
-// buffer for it is allocated once, at boot (see fetch_image.cpp)
+// The most a screen's image may take packed. The busiest text found packs to
+// under 28 KB (web/test/pixel-runs.test.ts), and the admin refuses lines
+// whose screen would pack to more than this (BOARD_MAX_PACKED_BYTES in
+// web/src/shared/pixel-runs.ts). The buffer for it is allocated once, at boot
+// (see fetch_image.cpp)
 inline constexpr std::size_t MAX_PACKED_IMAGE_BYTES = 32 * 1024;
 
 // Downloads a screen's image, packed as pixel runs (see shown_images.h),
@@ -45,5 +47,6 @@ inline constexpr std::size_t MAX_PACKED_IMAGE_BYTES = 32 * 1024;
 // until the next call.
 FetchImageResult fetch_image(int image, std::string &etag, bool redraw);
 
-// The image the last fetch_image() that answered NEW_IMAGE downloaded
+// The image the last fetch_image() downloaded: only an image if that call
+// answered NEW_IMAGE, and only until the next call, which empties it first
 PackedImage fetched_image();

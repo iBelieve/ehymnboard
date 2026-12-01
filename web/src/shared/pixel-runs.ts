@@ -6,6 +6,14 @@
 // it can keep the download as it comes. A hymn board's screen is mostly long
 // runs: 1 to 10 KB instead of 81,600 bytes.
 
+/**
+ * The most a board takes a screen packed (MAX_PACKED_IMAGE_BYTES in
+ * device/src/fetch_image.h). Hymn numbers and titles pack to 1 to 10 KB; only
+ * contrived text (stacks of accents on dense strokes) packs to more than
+ * this, and the admin refuses lines that would.
+ */
+export const BOARD_MAX_PACKED_BYTES = 32 * 1024;
+
 /** Packs a 1-bit image as pixel runs. */
 export function packPixelRuns(image: Uint8Array): Uint8Array<ArrayBuffer> {
   const out: number[] = [];

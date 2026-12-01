@@ -1,13 +1,14 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { getFont } from "../src/shared/font";
-import { packPixelRuns } from "../src/shared/pixel-runs";
+import { BOARD_MAX_PACKED_BYTES, packPixelRuns } from "../src/shared/pixel-runs";
 import { renderScreen } from "../src/shared/render";
 import { SCREEN_BYTES } from "../src/shared/screen";
 
 // The most a board takes an image packed (MAX_PACKED_IMAGE_BYTES in
 // device/src/fetch_image.h)
-const BOARD_MAX_PACKED_BYTES = 32 * 1024;
+/** A line whose screen, on both of its lines, packs to more than a board takes. */
+const TOO_INTRICATE = "\u2044\u0328\u030a\u2044".repeat(20);
 
 /** Unpacks pixel runs as the board does, or throws if they aren't an image of `size` bytes. */
 function unpack(packed: Uint8Array, size: number): Uint8Array {
@@ -84,7 +85,7 @@ describe("packPixelRuns", () => {
     }
   });
 
-  test("packs the busiest screens found well under what a board takes", () => {
+  test("packs busy screens of text under what a board takes, but not contrived ones", () => {
     // The busiest found of every character up to U+2200 repeated across both
     // lines (the fraction slash's diagonal strokes, 70 times), and lines of
     // the narrowest and widest letters
@@ -95,7 +96,10 @@ describe("packPixelRuns", () => {
     ] as const) {
       const packed = packPixelRuns(renderScreen(getFont(), line1, line2));
       expect(packed.length, line1).toBeLessThan(28 * 1024);
-      expect(packed.length).toBeLessThan(BOARD_MAX_PACKED_BYTES);
     }
+    // Accents stacked on them take it over (the admin refuses such lines)
+    expect(
+      packPixelRuns(renderScreen(getFont(), TOO_INTRICATE, TOO_INTRICATE)).length,
+    ).toBeGreaterThan(BOARD_MAX_PACKED_BYTES);
   });
 });
