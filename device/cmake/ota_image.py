@@ -28,6 +28,7 @@ BUNDLE_MAGIC = b"EHBOTA2\0"
 # As in src/boot_control.h
 FLASH = 0x10000000
 BOOTLOADER = 0x1000
+BOOTLOADER_MAX_SIZE = 0x3000
 MARKER = 0x7FF0
 MARKER_MAGIC = 0x4C424845
 RECORDS = (0x8000, 0x9000)
@@ -65,9 +66,9 @@ def bootloader_pages(stub: bytes, bootloader: bytes) -> list[tuple[int, bytes]]:
     marker_page = MARKER - (PAGE - 16)
     if len(stub) > BOOTLOADER:
         raise ValueError(f"the stub is {len(stub)} bytes, more than its sector")
-    if BOOTLOADER + len(bootloader) > marker_page:
+    if len(bootloader) > BOOTLOADER_MAX_SIZE:
         raise ValueError(
-            f"the bootloader is {len(bootloader)} bytes, past its marker's page"
+            f"the bootloader is {len(bootloader)} bytes, over {BOOTLOADER_MAX_SIZE}"
         )
     marker = struct.pack(
         "<IIII",

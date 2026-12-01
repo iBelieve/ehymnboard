@@ -31,11 +31,6 @@ const SavedState *flash_saved_state = (const SavedState *)(XIP_BASE + FLASH_TARG
 
 static_assert(sizeof(SavedState) <= FLASH_PAGE_SIZE, "SavedState must fit in one flash page");
 
-void save_ota_state(const std::string &attempted_version, const std::string &rejected_version)
-{
-    flash_saved_state->with_ota(attempted_version, rejected_version).save();
-}
-
 void SavedState::save()
 {
     uint8_t page_buf[FLASH_PAGE_SIZE] = {};

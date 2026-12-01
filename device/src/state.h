@@ -39,16 +39,14 @@ struct SavedState
     uint64_t magic = SAVED_STATE_MAGIC;
     uint16_t version = STATE_VERSION;
 
-    // The OTA fields come first and never move, so that firmware on either
-    // side of a STATE_VERSION change can still read them (see reset()). An
-    // update that changes the layout and is rolled back must still be
-    // recorded as rejected by the older firmware.
-
-    // The OTA version being installed by the last reboot, so that if the
-    // bootloader rolls it back we know which version failed
+    // Firmware from before the A/B bootloader keeps its OTA notes here (the
+    // version being installed, and one that was rolled back). This firmware
+    // keeps its own in the boot record (see update_notes.h), but carries
+    // these over unchanged: if pico_fota_bootloader rolls it back, the older
+    // firmware reads them to reject it. They come first and never move, so
+    // firmware on either side of a STATE_VERSION change can read them (see
+    // reset()).
     char ota_attempted_version[OTA_VERSION_SIZE] = {};
-    // A version that was rolled back; we don't retry it until the server
-    // offers a different one
     char ota_rejected_version[OTA_VERSION_SIZE] = {};
 
     int write_count = 0;
@@ -65,10 +63,6 @@ struct SavedState
     // which has no flash access, so it's unit tested on the host.
     SavedState(const SavedState *prev_state, const std::string &etag1, const std::string &etag2,
                const std::string &etag3);
-
-    // A copy with the OTA fields replaced (each under OTA_VERSION_SIZE
-    // characters), keeping the etags and counting the write
-    SavedState with_ota(const std::string &attempted_version, const std::string &rejected_version) const;
 
     // A fresh state to replace this one when it has the wrong version,
     // keeping the OTA fields if its layout has them
@@ -96,6 +90,3 @@ struct SavedState
 };
 
 extern const SavedState *flash_saved_state;
-
-// Saves a copy of the flash state with the OTA fields changed
-void save_ota_state(const std::string &attempted_version, const std::string &rejected_version);

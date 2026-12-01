@@ -124,7 +124,8 @@ bool install_bootloader()
     static_assert(boot::BOOTLOADER_MARKER_OFFSET % boot::PAGE_SIZE == boot::PAGE_SIZE - sizeof(Marker),
                   "The marker must end its page");
     constexpr uint32_t MARKER_PAGE = boot::BOOTLOADER_MARKER_OFFSET - (boot::PAGE_SIZE - sizeof(Marker));
-    if (stub_size() > boot::SECTOR_SIZE || bootloader_size() > MARKER_PAGE - boot::BOOTLOADER_OFFSET)
+    static_assert(boot::BOOTLOADER_OFFSET + boot::BOOTLOADER_MAX_SIZE <= MARKER_PAGE);
+    if (stub_size() > boot::SECTOR_SIZE || bootloader_size() > boot::BOOTLOADER_MAX_SIZE)
     {
         printf("Bootloader: images too large to install\n");
         return false;
@@ -176,13 +177,13 @@ namespace old_bootloader
 {
 
 // pico_fota_bootloader's flash info sector (its linker_definitions.in and
-// flash_utils.h): four flags after the two slot addresses
+// flash_utils.h): flags after the two slot addresses (this firmware reads
+// two of them; firmware from before it handles pico_fota_bootloader's
+// rollbacks)
 static constexpr uint32_t INFO_OFFSET = 0x9000;
 static constexpr uint32_t SWAPPED_OFFSET = INFO_OFFSET + 12;
-static constexpr uint32_t AFTER_ROLLBACK_OFFSET = INFO_OFFSET + 16;
 static constexpr uint32_t SHOULD_ROLLBACK_OFFSET = INFO_OFFSET + 20;
 static constexpr uint32_t HAS_NEW_FIRMWARE_MAGIC = 0x12345678;
-static constexpr uint32_t IS_AFTER_ROLLBACK_MAGIC = 0xbeefbeef;
 
 static uint32_t read_flag(uint32_t offset)
 {
@@ -194,11 +195,6 @@ static uint32_t read_flag(uint32_t offset)
 bool after_firmware_update()
 {
     return read_flag(SWAPPED_OFFSET) == HAS_NEW_FIRMWARE_MAGIC;
-}
-
-bool after_rollback()
-{
-    return read_flag(AFTER_ROLLBACK_OFFSET) == IS_AFTER_ROLLBACK_MAGIC;
 }
 
 void commit()

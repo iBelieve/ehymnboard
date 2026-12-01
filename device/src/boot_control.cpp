@@ -18,11 +18,13 @@
 
 #include "boot_control.h"
 
+#include <algorithm>
+
 namespace boot
 {
 
-// "EHB1": changes if the record's layout ever does
-static constexpr uint32_t RECORD_MAGIC = 0x31424845;
+// "EHB2": changes if the record's layout ever does
+static constexpr uint32_t RECORD_MAGIC = 0x32424845;
 static constexpr uint8_t FLAG_ROLLED_BACK = 0x01;
 static constexpr size_t CRC_OFFSET = RECORD_BYTES - 4;
 
@@ -78,7 +80,7 @@ static uint32_t get32(const uint8_t *in)
 bool Record::operator==(const Record &other) const
 {
     return seq == other.seq && active == other.active && state == other.state && tries_left == other.tries_left &&
-           rolled_back == other.rolled_back && images == other.images;
+           rolled_back == other.rolled_back && images == other.images && notes == other.notes;
 }
 
 RecordBytes encode(const Record &record)
@@ -95,6 +97,7 @@ RecordBytes encode(const Record &record)
         put32(&bytes[12 + 8 * slot], record.images[slot].size);
         put32(&bytes[16 + 8 * slot], record.images[slot].crc);
     }
+    std::copy(record.notes.begin(), record.notes.end(), bytes.begin() + RECORD_HEADER_BYTES);
     put32(&bytes[CRC_OFFSET], crc32(bytes.data(), CRC_OFFSET));
     return bytes;
 }
@@ -124,6 +127,7 @@ std::optional<Record> decode(const uint8_t *bytes)
         record.images[slot].size = get32(bytes + 12 + 8 * slot);
         record.images[slot].crc = get32(bytes + 16 + 8 * slot);
     }
+    std::copy(bytes + RECORD_HEADER_BYTES, bytes + RECORD_HEADER_BYTES + NOTES_BYTES, record.notes.begin());
     return record;
 }
 

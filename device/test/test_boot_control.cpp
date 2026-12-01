@@ -38,7 +38,7 @@ Record confirmed(uint8_t active)
     return record;
 }
 
-rc::Gen<Record> any_record()
+rc::Gen<Record> any_header()
 {
     return rc::gen::apply(
         [](uint32_t seq, bool b, bool on_trial, uint8_t tries, bool rolled_back, uint32_t a_size, uint32_t a_crc,
@@ -55,6 +55,16 @@ rc::Gen<Record> any_record()
         rc::gen::arbitrary<uint32_t>(), rc::gen::arbitrary<bool>(), rc::gen::arbitrary<bool>(),
         rc::gen::arbitrary<uint8_t>(), rc::gen::arbitrary<bool>(), rc::gen::arbitrary<uint32_t>(),
         rc::gen::arbitrary<uint32_t>(), rc::gen::arbitrary<uint32_t>(), rc::gen::arbitrary<uint32_t>());
+}
+
+rc::Gen<Record> any_record()
+{
+    return rc::gen::apply(
+        [](Record record, const std::vector<uint8_t> &notes) {
+            std::copy(notes.begin(), notes.end(), record.notes.begin());
+            return record;
+        },
+        any_header(), rc::gen::container<std::vector<uint8_t>>(boot::NOTES_BYTES, rc::gen::arbitrary<uint8_t>()));
 }
 
 std::vector<uint8_t> sector_with(const Record &record)
@@ -101,6 +111,20 @@ RC_GTEST_PROP(BootControl, AnyFlippedBitInvalidatesARecord, ())
     const auto bit = *rc::gen::inRange<size_t>(0, bytes.size() * 8);
     bytes[bit / 8] ^= static_cast<uint8_t>(1U << (bit % 8));
     RC_ASSERT(!boot::decode(bytes.data()).has_value());
+}
+
+RC_GTEST_PROP(BootControl, TheBootloaderCarriesTheFirmwaresNotesOver, ())
+{
+    // Whatever it decides, the firmware's notes come through untouched
+    const Record record = *any_record();
+    const std::array<bool, 2> image_ok = {*rc::gen::arbitrary<bool>(), *rc::gen::arbitrary<bool>()};
+
+    const auto decision = boot::decide(record, image_ok);
+
+    if (decision.write)
+    {
+        RC_ASSERT(decision.write->notes == record.notes);
+    }
 }
 
 TEST(BootControl, ErasedFlashHoldsNoRecord)

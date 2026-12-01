@@ -104,15 +104,21 @@ test("installs the update into the other slot and commits it once its socket is 
   assert.equal(requests(emu, "/firmware/image").at(-1)?.query.slot, "a");
 });
 
-test("rolls back an update whose socket never goes live, after its trial boots, and doesn't retry it", () => {
+/** Refuses NEXT's socket, and only NEXT's: the old firmware gets online. */
+function refuseNextsSocket(emu: Emulator) {
+  emu.server.override = (req) =>
+    req.path === "/ws" && req.query.firmware_version === NEXT ? { status: 500 } : undefined;
+}
+
+test("an update whose socket never goes live is rolled back after its trial boots, tried once more, then rejected", () => {
   const { emu, at } = bootAndInstallNext();
 
   // The new firmware's socket never gets going, so it never commits; it
   // reboots after 3 minutes each time, and after its last trial boot the
   // bootloader starts the old firmware again.
-  emu.server.upgradeStatus = 500;
+  refuseNextsSocket(emu);
   let since = emu.waitForSerial(
-    `OTA: update to ${NEXT} failed and was rolled back`,
+    `OTA: update to ${NEXT} failed and was rolled back without reaching the server, will try it once more`,
     20 * 60_000,
     at,
   );
@@ -124,12 +130,20 @@ test("rolls back an update whose socket never goes live, after its trial boots, 
     TRIAL_BOOTS,
     "NEXT ran once for each trial boot",
   );
-  assert.ok(emu.serial.lastIndexOf(`Firmware version: ${build.version}`) < since);
   assert.ok(emu.serial.lastIndexOf("OTA: running from slot A") > at);
+
+  // The old firmware gets online and tries NEXT once more: it may have
+  // failed only for an outage. It fails the same way, and is rejected.
+  since = emu.waitForSerial(`OTA: updating from ${build.version} to ${NEXT}`, 120_000, since);
+  since = emu.waitForSerial(
+    `OTA: update to ${NEXT} failed and was rolled back, won't retry it`,
+    20 * 60_000,
+    since,
+  );
+  assert.equal(count(emu, `Firmware version: ${NEXT}`), 2 * TRIAL_BOOTS);
 
   // Live again on the old firmware: the state message still offers NEXT, but
   // that doesn't bring the rejected version back.
-  emu.server.upgradeStatus = 101;
   since = emu.waitForSerial(
     `OTA: server offers ${NEXT}, which was rolled back before, skipping`,
     60_000,
@@ -141,7 +155,7 @@ test("rolls back an update whose socket never goes live, after its trial boots, 
   assert.equal(count(emu, "OTA: firmware is healthy, committing"), 0);
   assert.equal(
     requests(emu, "/firmware/image").length,
-    1,
+    2,
     "the rejected version isn't downloaded again",
   );
   const booted = requests(emu, "/device_booted").at(-1);
@@ -152,6 +166,7 @@ test("rolls back an update whose socket never goes live, after its trial boots, 
 
   // A newer upload is still installed, even if the power goes while its
   // install is recorded: that attempt isn't taken for the old rollback.
+  emu.server.override = null;
   const third = build.nextVersion("ota3");
   offer(emu, third);
   emu.powerCycle();
@@ -162,27 +177,49 @@ test("rolls back an update whose socket never goes live, after its trial boots, 
   assert.ok(!emu.serial.slice(cycled).includes(`update to ${third} failed`));
 });
 
-test("tries a rolled-back update again if the old firmware can't get online either", () => {
-  const { emu, at } = bootAndInstallNext();
+/** The network's back: the old firmware installs NEXT again, and it commits. */
+function installsNextAgain(emu: Emulator, since: number) {
+  emu.server.upgradeStatus = 101;
+  const again = emu.waitForSerial(`OTA: updating from ${build.version} to ${NEXT}`, 120_000, since);
+  emu.waitForSerial("OTA: firmware is healthy, committing", 240_000, again);
+  assert.equal(requests(emu, "/firmware/image").length, 2);
+}
 
-  // No socket at all, for the new firmware or the old: the network's down,
-  // so the update isn't to blame
+test("an update whose trial boots all fell in an outage is tried again once the network's back", () => {
+  // An outage across the whole trial isn't the update's fault. The old
+  // firmware is online again within minutes of the rollback, so the outage
+  // rule below doesn't apply: the retry brings NEXT back
+  const { emu, at } = bootAndInstallNext();
   emu.server.upgradeStatus = 500;
-  let since = emu.waitForSerial(
-    `OTA: update to ${NEXT} failed and was rolled back`,
+  const since = emu.waitForSerial(
+    `OTA: update to ${NEXT} failed and was rolled back without reaching the server`,
     20 * 60_000,
     at,
   );
+  installsNextAgain(emu, since);
+});
+
+test("tries a rejected update again if the old firmware can't get online after the rollback", () => {
+  const { emu, at } = bootAndInstallNext();
+
+  // NEXT's socket is live, but its requests are cut off, so it gives up and
+  // is rejected. Then the network goes down for the old firmware too: the
+  // network may have been the trouble all along.
+  emu.server.override = (req) => (req.path === "/firmware/latest" ? { reset: true } : undefined);
+  let since = emu.waitForSerial(
+    `OTA: update to ${NEXT} failed and was rolled back, won't retry it`,
+    20 * 60_000,
+    at,
+  );
+  emu.server.upgradeStatus = 500;
   since = emu.waitForSerial(
     `OTA: offline since the rollback, will try ${NEXT} again`,
     5 * 60_000,
     since,
   );
 
-  emu.server.upgradeStatus = 101;
-  since = emu.waitForSerial(`OTA: updating from ${build.version} to ${NEXT}`, 60_000, since);
-  emu.waitForSerial("OTA: firmware is healthy, committing", 240_000, since);
-  assert.equal(requests(emu, "/firmware/image").length, 2);
+  emu.server.override = null;
+  installsNextAgain(emu, since);
 });
 
 test("rolls back at once an update that can't make requests, though its socket is live", () => {

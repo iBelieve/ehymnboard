@@ -57,7 +57,14 @@ constexpr uint32_t BOOTLOADER_OFFSET = 0x1000;
 // The bootloader's marker sits at the end of its area, written after the
 // rest of it, so the stub only ever starts a complete bootloader
 constexpr uint32_t BOOTLOADER_MARKER_OFFSET = 0x7FF0;
-constexpr uint32_t BOOTLOADER_MAX_SIZE = BOOTLOADER_MARKER_OFFSET - BOOTLOADER_OFFSET;
+// The bootloader must fit the first three sectors of its area
+// (EHB_BOOTLOADER_LENGTH in CMakeLists.txt), so a later design with two
+// bootloader copies, one updated over the air while the other runs, can keep
+// this one as its first copy: the second, as large, then fits the next three
+// sectors, which it can erase without touching this one or the marker's
+constexpr uint32_t BOOTLOADER_MAX_SIZE = 0x3000;
+static_assert(BOOTLOADER_MAX_SIZE % SECTOR_SIZE == 0 &&
+              BOOTLOADER_OFFSET + 2 * BOOTLOADER_MAX_SIZE <= BOOTLOADER_MARKER_OFFSET / SECTOR_SIZE * SECTOR_SIZE);
 constexpr std::array<uint32_t, 2> RECORD_OFFSETS = {0x8000, 0x9000};
 constexpr std::array<uint32_t, 2> SLOT_OFFSETS = {0xA000, 0x104000};
 constexpr uint32_t SLOT_SIZE = 0xFA000;
@@ -97,6 +104,8 @@ enum class State : uint8_t
     TRIAL = 2,
 };
 
+constexpr size_t NOTES_BYTES = 160;
+
 struct Record
 {
     uint32_t seq = 0;
@@ -107,11 +116,19 @@ struct Record
     // failed; cleared by the next install
     bool rolled_back = false;
     std::array<Image, 2> images{};
+    // The firmware's own notes on its updates (see update_notes.h). The
+    // bootloader never reads them and carries them over unchanged in every
+    // record it writes, so the firmware can change what it keeps here
+    // without a new bootloader.
+    std::array<uint8_t, NOTES_BYTES> notes{};
 
     bool operator==(const Record &other) const;
 };
 
-constexpr size_t RECORD_BYTES = 32;
+// The bootloader's fields, the notes, then a CRC of both
+constexpr size_t RECORD_HEADER_BYTES = 28;
+constexpr size_t RECORD_BYTES = RECORD_HEADER_BYTES + NOTES_BYTES + 4;
+static_assert(RECORD_BYTES <= PAGE_SIZE);
 using RecordBytes = std::array<uint8_t, RECORD_BYTES>;
 
 // CRC-32 (IEEE, as zlib's crc32()), continuing from `crc`

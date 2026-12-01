@@ -53,28 +53,28 @@ slots, so it's built twice, linked once for each. Flash is laid out as:
 | Region                                  | Offset     | Size    |
 | --------------------------------------- | ---------- | ------- |
 | boot2 and the stub that starts the rest | `0x0`      | 4 KB    |
-| A/B bootloader, its marker at the end   | `0x1000`   | 28 KB   |
+| A/B bootloader (≤ 12 KB), marker at end | `0x1000`   | 28 KB   |
 | Boot record, two copies                 | `0x8000`   | 8 KB    |
 | Slot A                                  | `0xA000`   | 1000 KB |
 | Slot B                                  | `0x104000` | 1000 KB |
 | Reserved (last sector: `SavedState`)    | `0x1FE000` | 8 KB    |
 
-Whenever the server pushes a new version, and hourly besides, a board asks the server (`/firmware/latest`) whether it should run a different firmware version. If so, it downloads the image for the slot it isn't running from (`/firmware/image?slot=b`, say) straight into that slot, checks its SHA-256 and that it was built for that slot, writes a new boot record putting it on trial, and reboots. The bootloader starts it with the watchdog armed. Once the new firmware's socket is live and it can make an ordinary request, it commits itself. Until then each boot uses up one of its 3 trial boots; after the last, the bootloader starts the old firmware again, which is still in the other slot, and the board won't retry that version. Nothing is ever copied between slots, so a rollback is instant.
+Whenever the server pushes a new version, and hourly besides, a board asks the server (`/firmware/latest`) whether it should run a different firmware version. If so, it downloads the image for the slot it isn't running from (`/firmware/image?slot=b`, say) straight into that slot, checks its SHA-256 and that it was built for that slot, writes a new boot record putting it on trial, and reboots. The bootloader starts it with the watchdog armed. Once the new firmware's socket is live and it can make an ordinary request, it commits itself. Until then each boot uses up one of its 3 trial boots; after the last, the bootloader starts the old firmware again, which is still in the other slot. Nothing is ever copied between slots, so a rollback is instant. A version that reached the server and still failed is never tried again; one that never reached the server is tried once more, as its trial boots may all have fallen in an outage.
 
-The boot record (`src/boot_control.h`) says which slot runs, whether it's on trial, and each slot's image size and CRC-32. It's written to whichever of its two sectors doesn't hold the newest copy, with a sequence number and a CRC, so a power cut while writing it leaves the previous one in force. What each failure does:
+The boot record (`src/boot_control.h`) says which slot runs, whether it's on trial, and each slot's image size and CRC-32. It's written to whichever of its two sectors doesn't hold the newest copy, with a sequence number and a CRC, so a power cut while writing it leaves the previous one in force. The record also holds the firmware's notes on its updates (`src/update_notes.h`): the version being tried, whether it reached the server, the version rejected and the version granted its retry. The bootloader carries them over untouched, and each step of an update (install, reaching the server, commit, handling a rollback) is one record write, so a power cut never leaves the notes and the record disagreeing. `SavedState` isn't written by an update at all. What each failure does:
 
 | What fails                                              | What happens                                                                                                             |
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | Power cut or failed download while writing the slot     | The other slot is untouched and still active; the board downloads the update again                                       |
 | Power cut while any boot record is written              | The previous record stands: the update is installed again, or the trial goes on                                          |
 | Power cut or reboot during a trial boot                 | It counts as one of the 3 trial boots, so a good update survives one or two                                              |
-| New firmware crashes, hangs or never gets its socket up | Watchdog or the 3 minute reboot, 3 times, then the old firmware                                                          |
+| New firmware crashes, hangs or never gets its socket up | Watchdog or the 3 minute reboot, 3 times, then the old firmware, which tries it once more if it never reached the server |
 | New firmware's socket works but its requests don't      | It gives up its trial at once: the old firmware on the next boot                                                         |
 | A slot's image doesn't match its CRC                    | The bootloader starts the other slot                                                                                     |
 | An image for the wrong slot, wrong key or corrupted     | Refused before installing                                                                                                |
 | The old firmware can't get online after a rollback      | The network was probably down for the new one too: after 3 minutes it forgets the rollback and the update is tried again |
 
-The bootloader itself is never rewritten by an update, so nothing an update does can stop the board booting.
+The bootloader itself is never rewritten by an update, so nothing an update does can stop the board booting. It's kept to the first 12 KB (three sectors) of its 28 KB, so that a second copy as large can fit in the next three sectors, clear of it and of the marker's sector, if it's ever updated over the air.
 
 #### Moving off pico_fota_bootloader
 
@@ -159,7 +159,7 @@ Notes:
 
 - The image is AES encrypted: it contains the WiFi passphrases, and anyone can download it (`/firmware/image` takes no login). The SHA-256 is inside the encrypted image, so a corrupted or tampered image fails the check.
 - Don't change the flash layout (`boot_control.h` and the `EHB_*` variables in `CMakeLists.txt`) or the stub without a plan for moving every board over the air, as for pico_fota_bootloader.
-- The emulator runs the whole flow on an emulated board, bootloader included (see [emulator/README.md](emulator/README.md)): `ota.test.ts` (install, commit, trial boots, rollback, retry after an outage), `ota-rejects.test.ts` (bad, wrong-slot, cut off or stalled images), `power-cuts.test.ts` (a power cut during each boot record write) and `migration.test.ts` (moving off pico_fota_bootloader, with a power cut during each of its flash writes). The host tests (`test/test_boot_control.cpp`) check the bootloader's decisions through random updates with power cuts anywhere.
+- The emulator runs the whole flow on an emulated board, bootloader included (see [emulator/README.md](emulator/README.md)): `ota.test.ts` (install, commit, trial boots, rollback, the one retry, retry after an outage), `ota-rejects.test.ts` (bad, wrong-slot, cut off or stalled images), `power-cuts.test.ts` (a power cut during each boot record write, and while a rollback is noted) and `migration.test.ts` (moving off pico_fota_bootloader, with a power cut during each of its flash writes). The host tests check the bootloader's decisions (`test/test_boot_control.cpp`) and the firmware's update notes (`test/test_update_notes.cpp`) through random updates with power cuts anywhere.
 
 ### TLS
 

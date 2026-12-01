@@ -86,10 +86,11 @@ function(ehymnboard_link_at target origin length)
     pico_set_linker_script(${target} ${script})
 endfunction()
 
-# Flash layout, as in src/boot_control.h: the bootloader up to its marker's
-# page, and the two slots (each less the image's 256-byte trailer)
+# Flash layout, as in src/boot_control.h: the bootloader in the first three
+# sectors of its area (BOOTLOADER_MAX_SIZE, leaving room for a second copy
+# later), and the two slots (each less the image's 256-byte trailer)
 set(EHB_BOOTLOADER_ORIGIN 0x10001000)
-set(EHB_BOOTLOADER_LENGTH 0x6F00)
+set(EHB_BOOTLOADER_LENGTH 0x3000)
 set(EHB_SLOT_A_ORIGIN 0x1000A000)
 set(EHB_SLOT_B_ORIGIN 0x10104000)
 set(EHB_SLOT_LENGTH 0xF9F00)
@@ -260,6 +261,7 @@ set(FIRMWARE_SOURCES
         src/saved_state.cpp
         src/state.cpp
         src/tls.cpp
+        src/update_notes.cpp
         src/utils.cpp
         src/waveshare.cpp
         src/wifi.cpp

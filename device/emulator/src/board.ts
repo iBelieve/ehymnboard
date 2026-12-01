@@ -308,9 +308,9 @@ export class Board {
   /**
    * Cuts the power part way through the `nth` flash operation from now that
    * `filter` picks (only the first sixteenth of an erase's range is erased,
-   * or of a program's bytes written: of a boot record's page, half the
-   * record), then turns it back on, as powerCycle() does. Returns whether the
-   * cut has happened yet.
+   * or of a program's bytes written: of a boot record's page, the record's
+   * first 16 bytes, short of its CRC), then turns it back on, as powerCycle()
+   * does. Returns whether the cut has happened yet.
    */
   cutPowerDuring(nth: number, filter: (op: FlashOp) => boolean = () => true) {
     const cut = { left: nth, filter, done: false };

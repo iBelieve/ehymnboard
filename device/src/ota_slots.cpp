@@ -31,6 +31,7 @@
 #include "long_watchdog.h"
 #include "mbedtls/aes.h"
 #include "mbedtls/sha256.h"
+#include "update_notes.h"
 
 #ifndef EHYMNBOARD_OTA_AES_KEY
 #error "Set EHYMNBOARD_OTA_AES_KEY (CMakeLists.txt does)"
@@ -100,20 +101,6 @@ bool after_firmware_update()
     return false;
 }
 
-bool after_rollback()
-{
-    switch (running_bootloader())
-    {
-    case BootloaderKind::OLD:
-        return old_bootloader::after_rollback();
-    case BootloaderKind::A_B:
-        return boot::after_rollback(boot::read_records().newest, running_slot());
-    case BootloaderKind::STUB_ONLY:
-        break;
-    }
-    return false;
-}
-
 static bool save_record(const boot::Records &records, const boot::Record &record)
 {
     const auto page = boot::record_page(boot::next(records, record));
@@ -126,7 +113,7 @@ static bool save_record(const boot::Records &records, const boot::Record &record
     return true;
 }
 
-void commit_running_firmware()
+void commit_running_firmware(const std::string &version)
 {
     if (running_bootloader() != BootloaderKind::A_B)
     {
@@ -144,39 +131,66 @@ void commit_running_firmware()
     }
 
     const auto records = boot::read_records();
-    const auto record = boot::committed(records.newest, running_slot(), running_image());
-    if (record && save_record(records, *record))
+    // A CRC of the whole image: once
+    const auto image = running_image();
+    const bool was_committed = !boot::committed(records.newest, running_slot(), image);
+    const auto record = update_notes::committed(records.newest, running_slot(), image, version);
+    if (record && save_record(records, *record) && !was_committed)
     {
         printf("OTA: committed the firmware in slot %s\n", running_slot() == boot::SLOT_A ? "A" : "B");
     }
 }
 
-void forget_rollback()
+std::string rejected_version()
 {
     if (!can_install_updates())
     {
-        return;
+        return {};
+    }
+    return update_notes::read(boot::read_records().newest).rejected;
+}
+
+std::optional<RollbackSeen> handle_rollback()
+{
+    if (!can_install_updates())
+    {
+        return std::nullopt;
     }
     const auto records = boot::read_records();
-    const auto record = boot::rollback_forgotten(records.newest, running_slot());
-    if (record)
+    const auto rollback = update_notes::rollback(records.newest, running_slot());
+    if (!rollback)
     {
-        save_record(records, *record);
+        return std::nullopt;
     }
+    save_record(records, rollback->record);
+    return RollbackSeen{rollback->version, rollback->rejected};
+}
+
+// Saves what `change` makes of the newest record, if anything
+template <typename Change> static bool change_record(Change change)
+{
+    if (!can_install_updates())
+    {
+        return false;
+    }
+    const auto records = boot::read_records();
+    const auto record = change(records.newest);
+    return record && save_record(records, *record);
+}
+
+void note_reached_server()
+{
+    change_record([](const auto &newest) { return update_notes::reached_server(newest, running_slot()); });
 }
 
 void abandon_update()
 {
-    if (!can_install_updates())
-    {
-        return;
-    }
-    const auto records = boot::read_records();
-    const auto record = boot::abandoned(records.newest, running_slot());
-    if (record)
-    {
-        save_record(records, *record);
-    }
+    change_record([](const auto &newest) { return update_notes::abandoned(newest, running_slot()); });
+}
+
+bool forget_rejection(const std::string &version)
+{
+    return change_record([&version](const auto &newest) { return update_notes::rejection_forgotten(newest, version); });
 }
 
 bool begin_update()
@@ -244,13 +258,13 @@ bool update_runs_in_its_slot()
     return boot::plausible_vectors(slot, boot::flash_at(boot::SLOT_OFFSETS[slot]));
 }
 
-void install_update(size_t size)
+void install_update(size_t size, const std::string &version)
 {
     mbedtls_aes_free(&aes);
     const uint8_t slot = update_slot();
     const auto records = boot::read_records();
     const boot::Image image = {static_cast<uint32_t>(size), boot::slot_crc(slot, static_cast<uint32_t>(size))};
-    save_record(records, boot::installing(records.newest, slot, image));
+    save_record(records, update_notes::installing(records.newest, slot, image, version));
 
     // Reboots into the bootloader, which starts the new firmware on trial
     watchdog_enable(1, true);

@@ -30,8 +30,8 @@
 #include "ota_slots.h"
 #include "pico/async_context.h"
 #include "pico/cyw43_arch.h"
-#include "state.h"
 #include "tls.h"
+#include "update_notes.h"
 #include "utils.h"
 
 namespace
@@ -172,7 +172,7 @@ std::optional<std::string> fetch_target_version()
         version.pop_back();
     }
 
-    if (version.empty() || version.length() >= OTA_VERSION_SIZE)
+    if (version.empty() || version.length() >= update_notes::VERSION_BYTES)
     {
         printf("OTA: server sent an invalid version (%u bytes)\n", (unsigned)version.length());
         return std::nullopt;
@@ -471,20 +471,22 @@ void ota_handle_boot()
     printf("OTA: running from slot %s, %s\n", running_slot() == 0 ? "A" : "B",
            can_install_updates() ? "A/B bootloader" : "before the A/B bootloader");
 
-    const auto attempted = flash_saved_state->attempted_version();
     booted_after_update = after_firmware_update();
 
-    // The bootloader leaves the "after rollback" flag set until the next
-    // install, so only act on it while an attempt is recorded
-    if (after_rollback() && !attempted.empty())
+    if (const auto rollback = handle_rollback(); rollback && !rollback->version.empty())
     {
-        printf("OTA: update to %s failed and was rolled back, won't retry it\n", attempted.c_str());
+        if (rollback->rejected)
+        {
+            printf("OTA: update to %s failed and was rolled back, won't retry it\n", rollback->version.c_str());
+        }
+        else
+        {
+            printf("OTA: update to %s failed and was rolled back without reaching the server, will try it once "
+                   "more\n",
+                   rollback->version.c_str());
+        }
         ota_boot_status = "rolled_back";
-        ota_boot_version = attempted;
-        save_ota_state("", attempted);
-        // Reported: so the next update's attempt isn't taken for this
-        // rollback if the power goes before its install is recorded
-        forget_rollback();
+        ota_boot_version = rollback->version;
     }
     else if (booted_after_update)
     {
@@ -507,19 +509,11 @@ static void ota_commit_firmware()
     }
 
     firmware_committed = true;
-    commit_running_firmware();
-
-    if (!booted_after_update)
+    commit_running_firmware(FIRMWARE_VERSION);
+    // Only once the commit is written: a power cut after this line keeps it
+    if (booted_after_update)
     {
-        return;
-    }
-
-    printf("OTA: firmware is healthy, committing\n");
-
-    const auto rejected = flash_saved_state->rejected_version();
-    if (!flash_saved_state->attempted_version().empty() || rejected == FIRMWARE_VERSION)
-    {
-        save_ota_state("", rejected == FIRMWARE_VERSION ? "" : rejected);
+        printf("OTA: firmware is healthy, committing\n");
     }
 }
 
@@ -591,7 +585,7 @@ static bool ota_check_for_update()
         return true;
     }
 
-    if (version == flash_saved_state->rejected_version())
+    if (version == rejected_version())
     {
         printf("OTA: server offers %s, which was rolled back before, skipping\n", version.c_str());
         return true;
@@ -601,7 +595,7 @@ static bool ota_check_for_update()
     {
         // Moving to the A/B bootloader failed when this firmware committed;
         // try again, and update next time
-        commit_running_firmware();
+        commit_running_firmware(FIRMWARE_VERSION);
         printf("OTA: not on the A/B bootloader yet, not updating to %s\n", version.c_str());
         return true;
     }
@@ -643,10 +637,8 @@ static bool ota_check_for_update()
 
     printf("OTA: downloaded and verified %u bytes, installing %s\n", (unsigned)size, version.c_str());
 
-    save_ota_state(version, flash_saved_state->rejected_version());
-
     // Reboots into the bootloader, which starts the new firmware on trial
-    install_update(size);
+    install_update(size, version);
 }
 
 // Whether the socket has been live on this boot
@@ -656,10 +648,9 @@ void ota_before_offline_reboot()
 {
     // Back from a rollback and offline the whole time since: the network was
     // probably down for the new firmware too, so it may not be broken
-    if (ota_boot_status == "rolled_back" && !been_live && !flash_saved_state->rejected_version().empty())
+    if (ota_boot_status == "rolled_back" && !been_live && forget_rejection(ota_boot_version))
     {
         printf("OTA: offline since the rollback, will try %s again\n", ota_boot_version.c_str());
-        save_ota_state("", "");
     }
 }
 
@@ -669,7 +660,7 @@ static bool new_offer(bool live, const std::string &offered_version)
 {
     static std::string last_offer;
     if (!live || offered_version.empty() || offered_version == FIRMWARE_VERSION || offered_version == last_offer ||
-        offered_version == flash_saved_state->rejected_version())
+        offered_version == rejected_version())
     {
         return false;
     }
@@ -687,6 +678,11 @@ void ota_loop(bool live, const std::string &offered_version)
 
     if (!firmware_committed && live)
     {
+        if (booted_after_update)
+        {
+            // So a failure from here on isn't taken for an outage
+            note_reached_server();
+        }
         // A live socket proves newly installed firmware can reach the server
         // over wss://; one finished https:// request (this version check)
         // proves its requests work too. Until it's committed, any reboot

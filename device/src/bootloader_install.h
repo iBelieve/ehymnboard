@@ -55,7 +55,6 @@ bool install_bootloader();
 namespace old_bootloader
 {
 bool after_firmware_update();
-bool after_rollback();
 // Stops it rolling back this firmware
 void commit();
 } // namespace old_bootloader
