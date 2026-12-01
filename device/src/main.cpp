@@ -128,6 +128,54 @@ static bool any_needs_drawing(const Screens &screens)
     return false;
 }
 
+// Whether a partial refresh of screen `i` is out of the question: a redraw,
+// its fifth update in a row, or what it shows isn't kept
+static bool needs_full(const Screens &screens, std::size_t i)
+{
+    return screens.redraw.at(i) || screens.images.for_partial(i) == nullptr;
+}
+
+namespace
+{
+
+// A round of updates, as it started: what the server wanted then, and whether
+// its updates are partial ones. Full and partial updates aren't mixed in a
+// round, so the panels a change updates flash together: one that needs a
+// full update makes them all full (Michael's choice, 2026-11-30). Each panel
+// keeps its own count of partial updates, and the panels the round doesn't
+// change stay as they are.
+struct Round
+{
+    ScreenEtags wanted;
+    bool partial = false;
+};
+
+} // namespace
+
+static Round start_round(const Screens &screens)
+{
+    Round round{screens.wanted, screens.partial_refresh};
+    for (std::size_t i = 0; i < SCREEN_COUNT; i++)
+    {
+        if (needs_drawing(screens, i) && needs_full(screens, i))
+        {
+            round.partial = false;
+        }
+    }
+    return round;
+}
+
+// Whether the round draws screen `i`. A state message serviced mid-round is a
+// change of its own: the screens it changes wait for the next round, so they
+// update together, all fully or all partially. So does a screen that needs a
+// full update while the round's are partial (a redraw asked for meanwhile, or
+// partial refresh turned off).
+static bool in_round(const Screens &screens, const Round &round, std::size_t i)
+{
+    return needs_drawing(screens, i) && screens.wanted.at(i) == round.wanted.at(i) &&
+           (!round.partial || !needs_full(screens, i));
+}
+
 // After a round of downloads: when to try the failed ones again, and whether
 // downloads keep failing. Only a screen that still wants a new image counts
 // as failing (a state message serviced meanwhile may have made it unwanted,
@@ -194,7 +242,7 @@ struct Loaded
 };
 
 // What a round of updates (update_screens) did
-struct Round
+struct RoundResults
 {
     // The screens whose download failed
     std::array<bool, SCREEN_COUNT> failed{};
@@ -211,13 +259,13 @@ struct Round
 // wanted `wanted_then` (and a redraw, if `redraw_then`): a 304, or a new
 // image drawn
 static void now_shows(Screens &screens, std::size_t i, const std::string &etag, const std::string &wanted_then,
-                      bool redraw_then, Round &round)
+                      bool redraw_then, RoundResults &results)
 {
     // A redraw of the same image has nothing new to save
     if (etag != screens.shown.at(i))
     {
         screens.shown.at(i) = etag;
-        round.updated = true;
+        results.updated = true;
     }
     // A redraw the server asked for while other screens downloaded, after
     // this one's, is still to do
@@ -226,7 +274,7 @@ static void now_shows(Screens &screens, std::size_t i, const std::string &etag, 
         screens.redraw.at(i) = false;
     }
     screens.drawing_again.at(i) = false;
-    round.answered = true;
+    results.answered = true;
     // The server's answer is current: a 304 means the state message was older
     // than the image, and an image without a usable ETag mustn't be downloaded
     // again and again. Unless a state message that came while other screens
@@ -238,10 +286,11 @@ static void now_shows(Screens &screens, std::size_t i, const std::string &etag, 
 }
 
 // Downloads screen `i`'s image if it changed and loads it into its panel,
-// partially from the image the panel shows if there is one, noting how that
-// went in `round`. On transient HTTP failures we just log and bail out; the
+// partially from the image the panel shows if the round's updates are
+// partial ones, noting how that
+// went in `results`. On transient HTTP failures we just log and bail out; the
 // caller retries later.
-static void load_screen(Screens &screens, std::size_t i, Round &round)
+static void load_screen(Screens &screens, const Round &round, std::size_t i, RoundResults &results)
 {
     long_watchdog_update();
 
@@ -253,20 +302,20 @@ static void load_screen(Screens &screens, std::size_t i, Round &round)
     if (ret == FetchImageResult::ERROR)
     {
         printf("Refreshing screen %d failed (ret=%d), will retry\n", screen_id, (int)ret);
-        round.failed.at(i) = true;
+        results.failed.at(i) = true;
         return;
     }
     if (ret == FetchImageResult::NO_CHANGE)
     {
         printf("No change for screen %d\n", screen_id);
-        now_shows(screens, i, etag, screens.wanted.at(i), redraw, round);
+        now_shows(screens, i, etag, screens.wanted.at(i), redraw, results);
         return;
     }
 
     printf(redraw ? "Redrawing screen %d\n" : "New image for screen %d\n", screen_id);
     auto &panel = *screens.panels.at(i);
-    const auto *old = screens.partial_refresh && !redraw ? screens.images.for_partial(i) : nullptr;
-    auto &loaded = round.loaded.at(i);
+    const auto *old = round.partial ? screens.images.for_partial(i) : nullptr;
+    auto &loaded = results.loaded.at(i);
     panel.init();
     loaded.partial = old != nullptr && panel.loadPartial(*old, image_buffer);
     if (!loaded.partial)
@@ -288,12 +337,12 @@ static void load_screen(Screens &screens, std::size_t i, Round &round)
 // Notes how the update of each panel started this round went once it's over,
 // and switches the panel off after the moment Waveshare's drivers wait (see
 // Waveshare13K::settled). True while any is still updating or settling.
-static bool poll_updates(Screens &screens, Round &round)
+static bool poll_updates(Screens &screens, RoundResults &results)
 {
     bool any_updating = false;
     for (std::size_t i = 0; i < SCREEN_COUNT; i++)
     {
-        auto &loaded = round.loaded.at(i);
+        auto &loaded = results.loaded.at(i);
         auto &panel = *screens.panels.at(i);
         if (!loaded.started || loaded.off)
         {
@@ -324,7 +373,7 @@ static bool poll_updates(Screens &screens, Round &round)
 // waits for them to finish, switching each panel off once it has. False if
 // one stayed busy too long: every panel is switched off, and the board must
 // reboot.
-static bool draw_loaded(Screens &screens, Round &round)
+static bool draw_loaded(Screens &screens, RoundResults &results)
 {
     long_watchdog_update();
     // Every waveform first: loading one keeps its panel busy for a moment,
@@ -333,14 +382,14 @@ static bool draw_loaded(Screens &screens, Round &round)
     // for drawn (see updateEnded)
     for (std::size_t i = 0; i < SCREEN_COUNT; i++)
     {
-        if (round.loaded.at(i).loaded)
+        if (results.loaded.at(i).loaded)
         {
             screens.panels.at(i)->prepareUpdate();
         }
     }
     for (std::size_t i = 0; i < SCREEN_COUNT; i++)
     {
-        auto &loaded = round.loaded.at(i);
+        auto &loaded = results.loaded.at(i);
         if (!loaded.loaded)
         {
             continue;
@@ -351,11 +400,11 @@ static bool draw_loaded(Screens &screens, Round &round)
             screens.panels.at(i)->shutdown();
         }
         // For the same reason: a panel that never gets busy takes a while
-        poll_updates(screens, round);
+        poll_updates(screens, results);
     }
 
     const auto since = now_ms();
-    while (poll_updates(screens, round))
+    while (poll_updates(screens, results))
     {
         if (now_ms() - since >= PANEL_UPDATE_TIMEOUT_MS)
         {
@@ -394,13 +443,13 @@ static void log_kept(const ShownImages &images, std::size_t i)
 // again during a service (Michael's choice, 2026-11-29: once at once, then
 // wait for the next change). Not a failing download either, which a reboot
 // might fix.
-static void note_undrawn(Screens &screens, std::size_t i, Round &round)
+static void note_undrawn(Screens &screens, std::size_t i, RoundResults &results)
 {
     const auto screen_id = static_cast<int>(i + 1);
     screens.images.forget(i);
     screens.shown.at(i).clear();
-    round.updated = true;
-    round.answered = true;
+    results.updated = true;
+    results.answered = true;
     if (!screens.drawing_again.at(i))
     {
         printf("Screen %d didn't draw its image, trying again with a full update\n", screen_id);
@@ -414,18 +463,18 @@ static void note_undrawn(Screens &screens, std::size_t i, Round &round)
 }
 
 // After the updates: what each panel loaded this round shows now
-static void note_drawn(Screens &screens, Round &round)
+static void note_drawn(Screens &screens, RoundResults &results)
 {
     for (std::size_t i = 0; i < SCREEN_COUNT; i++)
     {
-        const auto &loaded = round.loaded.at(i);
+        const auto &loaded = results.loaded.at(i);
         if (!loaded.loaded)
         {
             continue;
         }
         if (loaded.result != PanelUpdate::DRAWN)
         {
-            note_undrawn(screens, i, round);
+            note_undrawn(screens, i, results);
             continue;
         }
         if (screens.partial_refresh)
@@ -433,7 +482,7 @@ static void note_drawn(Screens &screens, Round &round)
             screens.images.drawn(i, loaded.partial);
             log_kept(screens.images, i);
         }
-        now_shows(screens, i, loaded.etag, loaded.wanted, loaded.redraw, round);
+        now_shows(screens, i, loaded.etag, loaded.wanted, loaded.redraw, results);
     }
 }
 
@@ -446,17 +495,21 @@ static void note_drawn(Screens &screens, Round &round)
 static bool update_screens(Board &board)
 {
     auto &screens = board.screens;
-    Round round;
+    const auto round = start_round(screens);
+    RoundResults results;
 
     for (std::size_t i = 0; i < SCREEN_COUNT; i++)
     {
-        if (!needs_drawing(screens, i))
+        if (!in_round(screens, round, i))
         {
-            // A failed draw it no longer needs doesn't make its next a second go
-            screens.drawing_again.at(i) = false;
+            if (!needs_drawing(screens, i))
+            {
+                // A failed draw it no longer needs doesn't make its next a second go
+                screens.drawing_again.at(i) = false;
+            }
             continue;
         }
-        load_screen(screens, i, round);
+        load_screen(screens, round, i, results);
         // A download takes a second or more: keep pinging meanwhile
         service(board);
     }
@@ -464,12 +517,12 @@ static bool update_screens(Board &board)
     // How close TLS came to running out of memory, downloading beside the socket
     tls_log_memory();
 
-    const bool settled = draw_loaded(screens, round);
-    note_drawn(screens, round);
+    const bool settled = draw_loaded(screens, results);
+    note_drawn(screens, results);
 
-    note_failures(screens, round.failed);
+    note_failures(screens, results.failed);
 
-    if (round.updated)
+    if (results.updated)
     {
         printf("One or more screens updated, saving state...\n");
         printf("- Screen 1 Etag: %s\n", screens.shown[0].c_str());
@@ -489,7 +542,7 @@ static bool update_screens(Board &board)
         reset_pico();
     }
 
-    return round.answered;
+    return results.answered;
 }
 
 // Carries out what the connection policy asks for
