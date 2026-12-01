@@ -11,6 +11,7 @@ export default defineConfig({
             "test/render.test.ts",
             "test/prettyDate.test.ts",
             "test/redraw.test.ts",
+            "test/firmware.test.ts",
             "test/flags.test.ts",
           ],
           environment: "node",
