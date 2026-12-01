@@ -19,9 +19,15 @@ Cloudflare as the Worker `hymnboard`, at `hymnboard.sonrise.io` (see
 The device endpoints answer byte for byte as the old Flask server's did
 (`server/` at commit 02ece7f): `GET /images/{1,2,3}` returns the raw
 81,600-byte buffer with a bare SHA-1 `ETag` (or 304 for a matching `?etag=`,
-unless `&redraw=1`, which newer boards add when redrawing; see below),
-plus `/device_booted`, `/ok` and the OTA endpoints `/firmware/latest` and
-`/firmware/image`.
+unless `&redraw=1`, which newer boards add when redrawing; see below). Newer
+boards also add `&packed=1`, and get the same image packed as runs of pixels
+(`src/shared/pixel-runs.ts`; the format is in `device/src/shown_images.h`),
+a few KB instead of 81,600 bytes, with the same `ETag`. A board takes at
+most 32 KB packed, so `PUT /api/lines` refuses lines whose screen would pack
+to more (only contrived text does, like stacks of accents). Those boards can't
+read raw images, so once they run that firmware the server must keep
+answering `packed=1`. The other device endpoints are `/device_booted`, `/ok`
+and the OTA endpoints `/firmware/latest` and `/firmware/image`.
 
 Boards also keep a WebSocket open at `GET /ws` (the messages are in
 [device/README.md](../device/README.md#talking-to-the-server)), so the

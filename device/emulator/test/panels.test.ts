@@ -18,7 +18,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { RAM_BYTES, REFRESH_MS } from "../src/epaper.ts";
+import { REFRESH_MS } from "../src/epaper.ts";
+import { testImage } from "../src/emulator.ts";
 import { assertNoPanelFaults, boot, count, waitForFirstImages } from "./helpers.ts";
 
 // What Waveshare's own driver sends for one full update: init() then
@@ -95,7 +96,7 @@ test("a panel stuck busy in an update makes the firmware give up after 30 s, the
   const before = emu.displays.length;
   emu.board.panels[1].stuckInUpdate = true;
   const images = [1, 2, 3].map((screen) => {
-    const image = new Uint8Array(RAM_BYTES).fill(0x10 * screen);
+    const image = testImage(screen, 10);
     emu.server.setImageBody(screen, `stuck-${screen}`, image);
     return image;
   });
@@ -157,7 +158,7 @@ test("a panel that misses an update is drawn again at once, with a full update",
   const at = waitForFirstImages(emu);
   const before = emu.displays.length;
   emu.board.panels[1].missUpdates = 1;
-  const image = new Uint8Array(RAM_BYTES).fill(0x0f);
+  const image = testImage(2, 11);
   emu.server.setImageBody(2, "missed-once", image);
   emu.waitFor("screen 2 drawn", () => emu.displays.length > before, 60_000);
   const display = emu.displays.at(-1);
@@ -175,7 +176,7 @@ test("a panel that doesn't respond is reported as never drawn, and tried again o
   const panel = emu.board.panels[1];
   panel.unresponsive = true;
   const before = emu.displays.length;
-  const image = new Uint8Array(RAM_BYTES).fill(0x33);
+  const image = testImage(2, 12);
   const changed = emu.serial.length;
   emu.server.setImageBody(2, "unplugged", image);
   emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, changed);
@@ -189,7 +190,7 @@ test("a panel that doesn't respond is reported as never drawn, and tried again o
   assert.equal(emu.reboots, 0);
 
   // The next state message (here, screen 1 changing) tries it again, fully
-  const screen1 = new Uint8Array(RAM_BYTES).fill(0x55);
+  const screen1 = testImage(1, 13);
   emu.server.setImageBody(1, "next-change", screen1);
   emu.waitFor("both screens drawn", () => emu.displays.length === before + 2, 60_000);
   const [first, second] = emu.displays.slice(before);

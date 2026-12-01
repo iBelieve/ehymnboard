@@ -146,7 +146,9 @@ All checks below must pass; run them locally before committing.
   (`test/websocket.test.ts`), and the e2e tests' server makes `partial-refresh`
   on for every board
 - Don't change the device endpoints' paths, query parameters or response
-  bytes, or the `/ws` messages (`state` and its `partial` option, `ping`/`pong`,
+  bytes (`/images/N` answers raw, or packed as pixel runs with `packed=1`, the
+  format in `device/src/shown_images.h`, which the boards draw from), or the
+  `/ws` messages (`state` and its `partial` option, `ping`/`pong`,
   `shown`, `redraw`, close codes): the firmware hard-codes them. The rasterizer is checked bit for bit
   against reference screens in `test/fixtures/render/` (`test/render.test.ts`);
   regenerate them only after a deliberate rendering change, with

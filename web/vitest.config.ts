@@ -12,6 +12,7 @@ export default defineConfig({
             "test/prettyDate.test.ts",
             "test/redraw.test.ts",
             "test/flags.test.ts",
+            "test/pixel-runs.test.ts",
           ],
           environment: "node",
         },
