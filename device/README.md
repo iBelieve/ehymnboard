@@ -116,7 +116,12 @@ so the board keeps what each panel shows, packed as runs of pixels
 all three get at most 20 KB of RAM, which leaves TLS the spare heap it needs. An image that doesn't fit is let go and
 that panel's next update is a full one. So is the first update after a boot
 or after the server turns the option on, every fifth update (to clear any
-ghosting), and the nightly `redraw`, which also starts that count again. Older
+ghosting), and the nightly `redraw`, which also starts that count again. Each
+panel keeps its own count, but full and partial updates aren't mixed in one
+round of updates: if one of the panels a change of the lines updates needs a
+full update, they all get one and flash together. Panels the change doesn't
+update stay as they are. A change that arrives while the board is drawing
+another waits for it to finish, so its own panels go together too. Older
 firmware ignores the option.
 
 The upgrade request carries the same query string as every other request

@@ -162,6 +162,54 @@ static bool any_needs_drawing(const Screens &screens)
     return false;
 }
 
+// Whether a partial refresh of screen `i` is out of the question: a redraw,
+// its fifth update in a row, or what it shows isn't kept
+static bool needs_full(const Screens &screens, std::size_t i)
+{
+    return screens.redraw.at(i) || screens.images.for_partial(i) == nullptr;
+}
+
+namespace
+{
+
+// A round of updates, as it started: what the server wanted then, and whether
+// its updates are partial ones. Full and partial updates aren't mixed in a
+// round, so the panels a change updates flash together: one that needs a
+// full update makes them all full (Michael's choice, 2026-11-30). Each panel
+// keeps its own count of partial updates, and the panels the round doesn't
+// change stay as they are.
+struct Round
+{
+    ScreenEtags wanted;
+    bool partial = false;
+};
+
+} // namespace
+
+static Round start_round(const Screens &screens)
+{
+    Round round{screens.wanted, screens.partial_refresh};
+    for (std::size_t i = 0; i < SCREEN_COUNT; i++)
+    {
+        if (needs_drawing(screens, i) && needs_full(screens, i))
+        {
+            round.partial = false;
+        }
+    }
+    return round;
+}
+
+// Whether the round draws screen `i`. A state message serviced mid-round is a
+// change of its own: the screens it changes wait for the next round, so they
+// update together, all fully or all partially. So does a screen that needs a
+// full update while the round's are partial (a redraw asked for meanwhile, or
+// partial refresh turned off).
+static bool in_round(const Screens &screens, const Round &round, std::size_t i)
+{
+    return needs_drawing(screens, i) && screens.wanted.at(i) == round.wanted.at(i) &&
+           (!round.partial || !needs_full(screens, i));
+}
+
 // After a round of downloads: when to try the failed ones again, and whether
 // downloads keep failing. Only a screen that still wants a new image counts
 // as failing (a state message serviced meanwhile may have made it unwanted,
@@ -231,16 +279,17 @@ static bool update_screens(Board &board)
     bool any_answered = false;
     // The screens whose download failed this time
     std::array<bool, SCREEN_COUNT> failed{};
+    const auto round = start_round(screens);
 
     for (std::size_t i = 0; i < SCREEN_COUNT; i++)
     {
-        if (!needs_drawing(screens, i))
+        if (!in_round(screens, round, i))
         {
             continue;
         }
         std::string etag = screens.shown.at(i);
         const bool redraw = screens.redraw.at(i);
-        const auto *old = screens.partial_refresh && !redraw ? screens.images.for_partial(i) : nullptr;
+        const auto *old = round.partial ? screens.images.for_partial(i) : nullptr;
         bool partial = false;
         const auto ret = refresh_screen(static_cast<int>(i + 1), *screens.panels.at(i), etag, redraw, old, partial);
         if (ret == FetchImageResult::NEW_IMAGE && screens.partial_refresh)

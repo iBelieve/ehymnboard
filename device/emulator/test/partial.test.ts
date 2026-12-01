@@ -58,12 +58,29 @@ function busy(n: number) {
 
 let version = 0;
 
-/** Gives `screen` a new image and returns how the board drew it. */
+/** Waits for the board to tell the server it shows `etag`, after a round of updates. */
+function waitForShown(emu: Emulator, etag: string) {
+  emu.waitFor(
+    `shown ${etag}`,
+    () =>
+      emu.server.sockets
+        .at(-1)
+        ?.received.some((m) => m.startsWith("shown ") && m.split(" ").includes(etag)) ?? false,
+    60_000,
+  );
+}
+
+/**
+ * Gives `screen` a new image and returns how the board drew it, once that
+ * round of updates is over (so the next change is a round of its own).
+ */
 function change(emu: Emulator, screen: number, draw = hymn) {
   const image = draw(++version);
   const before = emu.displays.length;
-  emu.server.setImageBody(screen, `h${version}-${screen}`, image);
+  const etag = `h${version}-${screen}`;
+  emu.server.setImageBody(screen, etag, image);
   emu.waitFor(`screen ${screen} drawn`, () => emu.displays.length > before, 60_000);
+  waitForShown(emu, etag);
   const display = emu.displays.at(-1);
   assert.ok(display);
   assert.equal(display.screen, screen);
@@ -123,6 +140,107 @@ test("updates partially once it knows what a panel shows, fully every 5th time a
   assert.deepEqual(
     Array.from({ length: 5 }, () => change(emu, 2)),
     [PARTIAL, PARTIAL, PARTIAL, PARTIAL, FULL],
+  );
+  assertNoPanelFaults(emu);
+});
+
+test("doesn't mix full and partial updates in a round, though each panel has its own count", () => {
+  const { emu } = bootPartial();
+  // Screen 1's next update is its fifth, and screen 2 has its own count
+  assert.deepEqual(
+    [1, 1, 1, 1, 2].map((screen) => change(emu, screen)),
+    [PARTIAL, PARTIAL, PARTIAL, PARTIAL, PARTIAL],
+  );
+  // A change to screens 1 and 2, in one state message: screen 1 needs a full
+  // update, so screen 2 gets one too, and screen 3, which the change doesn't
+  // touch, isn't drawn
+  const before = emu.displays.length;
+  const images = [1, 2].map((screen) => {
+    const image = hymn(++version);
+    emu.server.images.set(screen, { etag: `h${version}-${screen}`, body: image });
+    return image;
+  });
+  emu.server.pushState();
+  emu.waitFor("both drawn", () => emu.displays.length === before + 2, 60_000);
+  waitForShown(emu, `h${version}-2`);
+  const round = emu.displays.slice(before);
+  assert.deepEqual(
+    round.map((d) => [d.screen, d.updateControl]),
+    [
+      [1, FULL],
+      [2, FULL],
+    ],
+  );
+  round.forEach((d, i) => assert.deepEqual(d.frame, images[i], `screen ${d.screen}`));
+  // Both counts start again, and screen 3's was never touched
+  assert.deepEqual(
+    [3, 2, 1].map((screen) => change(emu, screen)),
+    [PARTIAL, PARTIAL, PARTIAL],
+  );
+  assert.equal(emu.displays.length, before + 5);
+  assertNoPanelFaults(emu);
+});
+
+/**
+ * Boots, gives screen 2 four partial updates, so its next is its fifth, then
+ * changes screen 1 and waits until the board is downloading it, mid-round.
+ */
+function onScreen1() {
+  const { emu } = bootPartial();
+  assert.deepEqual(
+    Array.from({ length: 4 }, () => change(emu, 2)),
+    [PARTIAL, PARTIAL, PARTIAL, PARTIAL],
+  );
+  const before = emu.displays.length;
+  const requests = emu.net.requests.length;
+  const first = `h${++version}-1`;
+  emu.server.setImageBody(1, first, hymn(version));
+  emu.waitFor(
+    "screen 1's download",
+    () => emu.net.requests.slice(requests).some((r) => r.path.startsWith("/images/1")),
+    60_000,
+  );
+  return { emu, before, first };
+}
+
+test("leaves a full update asked for mid-round to the next round, rather than mix it with partial ones", () => {
+  // Screen 1 changes, and while the board is on it, so does screen 2, whose
+  // next update is its fifth
+  const { emu, before, first } = onScreen1();
+  const second = `h${++version}-2`;
+  emu.server.setImageBody(2, second, hymn(version));
+  emu.waitFor("both drawn", () => emu.displays.length === before + 2, 60_000);
+  waitForShown(emu, second);
+  assert.deepEqual(
+    emu.displays.slice(before).map((d) => [d.screen, d.updateControl]),
+    [
+      [1, PARTIAL],
+      [2, FULL],
+    ],
+  );
+  // In two rounds: the board said screen 1 was shown before it drew screen 2
+  const shown = emu.server.sockets.at(-1)?.received.filter((m) => m.startsWith("shown ")) ?? [];
+  assert.ok(shown.some((m) => m.split(" ").includes(first) && !m.split(" ").includes(second)));
+  assertNoPanelFaults(emu);
+});
+
+test("updates a change that arrives mid-round in a round of its own, all fully if one panel needs it", () => {
+  // Screen 1 changes, and while the board is on it, one change of screens 2
+  // and 3: screen 2's next update is its fifth, so screen 3 flashes with it
+  const { emu, before } = onScreen1();
+  for (const screen of [2, 3]) {
+    emu.server.images.set(screen, { etag: `h${++version}-${screen}`, body: hymn(version) });
+  }
+  emu.server.pushState();
+  emu.waitFor("all three drawn", () => emu.displays.length === before + 3, 60_000);
+  waitForShown(emu, `h${version}-3`);
+  assert.deepEqual(
+    emu.displays.slice(before).map((d) => [d.screen, d.updateControl]),
+    [
+      [1, PARTIAL],
+      [2, FULL],
+      [3, FULL],
+    ],
   );
   assertNoPanelFaults(emu);
 });
