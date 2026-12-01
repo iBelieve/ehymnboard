@@ -23,77 +23,6 @@
 // varint is garbage
 static constexpr unsigned MAX_VARINT_BYTES = 4;
 
-// Calls `run(length)` for each run of equal bits in the image, alternately 1s
-// and 0s, starting with 1s; stops early (returning false) if `run` does
-template <typename Run> static bool for_each_run(const uint8_t *image, std::size_t size, Run run)
-{
-    bool bit = true;
-    std::size_t length = 0;
-    for (std::size_t i = 0; i < size; i++)
-    {
-        const uint8_t byte = image[i];
-        // Most bytes are all one color: no need to look at each bit
-        if (byte == (bit ? 0xFFU : 0x00U))
-        {
-            length += 8;
-            continue;
-        }
-        for (unsigned b = 8; b-- > 0;)
-        {
-            if (((static_cast<unsigned>(byte) >> b) & 1U) == (bit ? 1U : 0U))
-            {
-                length++;
-                continue;
-            }
-            if (!run(length))
-            {
-                return false;
-            }
-            bit = !bit;
-            length = 1;
-        }
-    }
-    return run(length);
-}
-
-static std::size_t varint_bytes(std::size_t value)
-{
-    std::size_t bytes = 1;
-    while (value >= 0x80U)
-    {
-        value >>= 7U;
-        bytes++;
-    }
-    return bytes;
-}
-
-std::optional<std::vector<uint8_t>> pack_pixel_runs(const uint8_t *image, std::size_t size, std::size_t max_packed)
-{
-    // Measured first, so the vector is allocated once at its size: growing it
-    // would take up to twice that while it's copied
-    std::size_t bytes = 0;
-    if (!for_each_run(image, size, [&bytes, max_packed](std::size_t length) {
-            bytes += varint_bytes(length);
-            return bytes <= max_packed;
-        }))
-    {
-        return std::nullopt;
-    }
-
-    std::vector<uint8_t> packed;
-    packed.reserve(bytes);
-    for_each_run(image, size, [&packed](std::size_t length) {
-        while (length >= 0x80U)
-        {
-            packed.push_back(static_cast<uint8_t>(0x80U | (length & 0x7FU)));
-            length >>= 7U;
-        }
-        packed.push_back(static_cast<uint8_t>(length));
-        return true;
-    });
-    return packed;
-}
-
 namespace
 {
 
@@ -197,6 +126,11 @@ static std::optional<std::size_t> read_varint(const std::vector<uint8_t> &packed
     return std::nullopt;
 }
 
+bool is_packed_image(const std::vector<uint8_t> &packed)
+{
+    return unpack_pixel_runs(packed, IMAGE_BYTES, [](const uint8_t *, std::size_t) {});
+}
+
 bool unpack_pixel_runs(const std::vector<uint8_t> &packed, std::size_t size,
                        const std::function<void(const uint8_t *chunk, std::size_t length)> &sink)
 {
@@ -230,12 +164,14 @@ void ShownImages::drawn(std::size_t screen, bool partial)
     shown.partials = partial ? shown.partials + 1 : 0;
 }
 
-void ShownImages::loaded(std::size_t screen, const uint8_t *image, std::size_t size)
+void ShownImages::loaded(std::size_t screen, std::vector<uint8_t> packed)
 {
     auto &shown = screens_.at(screen);
-    // Freed first, so the old and new images are never both held
     shown.packed.reset();
-    shown.packed = pack_pixel_runs(image, size, BUDGET_BYTES - packed_bytes());
+    if (packed_bytes() + packed.size() <= BUDGET_BYTES)
+    {
+        shown.packed = std::move(packed);
+    }
 }
 
 void ShownImages::forget()

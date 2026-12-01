@@ -9,6 +9,7 @@
   "include": [
     "*.config.ts",
     "test/render.test.ts",
+    "test/pixel-runs.test.ts",
     "test/prettyDate.test.ts",
     "src/shared",
     "src/client/prettyDate.ts"

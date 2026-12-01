@@ -146,12 +146,19 @@ void Waveshare13K::shutdownAll()
     }
 }
 
-void Waveshare13K::loadFull(const std::array<uint8_t, 81600> &buffer)
+// Unpacks an image straight into the RAM the last command chose
+void Waveshare13K::sendPacked(const std::vector<uint8_t> &packed)
+{
+    unpack_pixel_runs(packed, IMAGE_BYTES,
+                      [this](const uint8_t *chunk, std::size_t length) { sendData(chunk, length); });
+}
+
+void Waveshare13K::loadFull(const std::vector<uint8_t> &packed)
 {
     printf("[%d] -> Loading image...\n", id);
     partial = false;
     sendCommand(0x24);
-    sendData(buffer.data(), buffer.size());
+    sendPacked(packed);
 }
 
 // As Waveshare's EPD_13IN3K_Init_Part does after a full init
@@ -188,24 +195,23 @@ void Waveshare13K::loadPartialWaveform()
     waitUntilIdle();
 }
 
-bool Waveshare13K::loadPartial(const std::vector<uint8_t> &old_packed, const std::array<uint8_t, 81600> &buffer)
+bool Waveshare13K::loadPartial(const std::vector<uint8_t> &old_packed, const std::vector<uint8_t> &packed)
 {
     printf("[%d] -> Loading image (partial)...\n", id);
     // The old image goes in the "red" RAM, which display mode 2 compares
     // the new one in the black and white RAM with. Checked first, so a bad
     // one sends nothing
-    if (!unpack_pixel_runs(old_packed, buffer.size(), [](const uint8_t *, std::size_t) {}))
+    if (!is_packed_image(old_packed))
     {
         printf("[%d] -> The panel's old image doesn't unpack\n", id);
         return false;
     }
     partial = true;
     sendCommand(0x26);
-    unpack_pixel_runs(old_packed, buffer.size(),
-                      [this](const uint8_t *chunk, std::size_t length) { sendData(chunk, length); });
+    sendPacked(old_packed);
     setRamCounters();
     sendCommand(0x24);
-    sendData(buffer.data(), buffer.size());
+    sendPacked(packed);
     return true;
 }
 

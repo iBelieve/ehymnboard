@@ -1,6 +1,7 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import type { BoardState, DeviceStatusParams, Viewer } from "../shared/api";
 import { EMPTY_LINES, isLines, SCREEN_COUNT, trimLines } from "../shared/screen";
+import { packPixelRuns } from "../shared/pixel-runs";
 import {
   DEVICE_NAMES,
   deviceSortIndex,
@@ -177,7 +178,11 @@ app.get("/images/:id{[0-9]+}", async (c) => {
     );
   }
 
-  return c.body(result.buffer, 200, { "Content-Type": "application/octet-stream" });
+  // Newer boards ask for the image packed as pixel runs, the form they keep
+  // it in; older ones get the raw buffer as ever
+  const body =
+    c.req.query("packed") === "1" ? packPixelRuns(new Uint8Array(result.buffer)) : result.buffer;
+  return c.body(body, 200, { "Content-Type": "application/octet-stream" });
 });
 
 app.get("/device_booted", async (c) => {

@@ -40,6 +40,8 @@
 #include <optional>
 #include <stdio.h>
 #include <string>
+#include <utility>
+#include <vector>
 
 // How long to wait before retrying screens whose download failed
 static constexpr uint64_t FETCH_RETRY_MS = 15'000;
@@ -298,7 +300,8 @@ static void load_screen(Screens &screens, const Round &round, std::size_t i, Rou
     std::string etag = screens.shown.at(i);
     const bool redraw = screens.redraw.at(i);
     printf("Refreshing screen %d%s\n", screen_id, redraw ? " (redraw)" : "");
-    const auto ret = fetch_image(screen_id, etag, redraw);
+    std::vector<uint8_t> packed;
+    const auto ret = fetch_image(screen_id, etag, redraw, packed);
     if (ret == FetchImageResult::ERROR)
     {
         printf("Refreshing screen %d failed (ret=%d), will retry\n", screen_id, (int)ret);
@@ -317,16 +320,16 @@ static void load_screen(Screens &screens, const Round &round, std::size_t i, Rou
     const auto *old = round.partial ? screens.images.for_partial(i) : nullptr;
     auto &loaded = results.loaded.at(i);
     panel.init();
-    loaded.partial = old != nullptr && panel.loadPartial(*old, image_buffer);
+    loaded.partial = old != nullptr && panel.loadPartial(*old, packed);
     if (!loaded.partial)
     {
-        panel.loadFull(image_buffer);
+        panel.loadFull(packed);
     }
-    // The panel has the old image now, so it's packed only until here: the
-    // new one takes its place (the next download overwrites image_buffer)
+    // The panel has the old image now, so it's kept only until here: the new
+    // one takes its place, as it came
     if (screens.partial_refresh)
     {
-        screens.images.loaded(i, image_buffer.data(), image_buffer.size());
+        screens.images.loaded(i, std::move(packed));
     }
     loaded.loaded = true;
     loaded.etag = etag;

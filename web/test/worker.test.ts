@@ -3,6 +3,7 @@ import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { BoardState } from "../src/shared/api";
 import { getFont } from "../src/shared/font";
+import { packPixelRuns } from "../src/shared/pixel-runs";
 import { renderScreen } from "../src/shared/render";
 import { SCREEN_BYTES } from "../src/shared/screen";
 import { type Ping, recordPings } from "./healthchecks";
@@ -80,6 +81,24 @@ describe("GET /images/:id (device protocol)", () => {
     expect(byQuery.headers.get("Etag")).toBe(etag);
 
     expect((await get("/images/2", { "If-None-Match": etag })).status).toBe(304);
+  });
+
+  test("serves the image packed as pixel runs to boards that ask (packed=1)", async () => {
+    const raw = await get("/images/3");
+    const res = await get("/images/3?packed=1");
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("application/octet-stream");
+    // The same image, so the same ETag
+    expect(res.headers.get("Etag")).toBe(raw.headers.get("Etag"));
+    const body = new Uint8Array(await res.arrayBuffer());
+    expect(body).toEqual(packPixelRuns(new Uint8Array(await raw.arrayBuffer())));
+
+    const etag = raw.headers.get("Etag")!;
+    expect((await get(`/images/3?etag=${etag}&packed=1`)).status).toBe(304);
+    // A redraw gets it packed too
+    const redraw = await get(`/images/3?etag=${etag}&packed=1&redraw=1`);
+    expect(new Uint8Array(await redraw.arrayBuffer())).toEqual(body);
   });
 
   test("404s for screens that don't exist", async () => {

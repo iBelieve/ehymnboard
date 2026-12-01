@@ -23,6 +23,8 @@ import path from "node:path";
 import { forwardTo, isUpgrade, tunnelTo } from "./backend.ts";
 import { Board, type BoardEvents } from "./board.ts";
 import type { AccessPoint } from "./fake-cyw43.ts";
+import { packPixelRuns } from "../../../web/src/shared/pixel-runs.ts";
+import { ROW_BYTES } from "./epaper.ts";
 import { MockSocket } from "./mock-ws.ts";
 import { type TestCert, TlsServer } from "./tls-server.ts";
 import {
@@ -62,9 +64,26 @@ function elfFor(uf2: string, pioBus: boolean | undefined) {
   return !pioBus && elf !== uf2 && fs.existsSync(elf) ? fs.readFileSync(elf) : undefined;
 }
 
-/** A recognizable image for a screen: every byte is (screen * 16 + version). */
+/**
+ * A recognizable image for a screen: the first (screen * 16 + version) % 120
+ * bytes of every row set, the rest clear. Long runs, as a screen of text has,
+ * so it packs small (see packPixelRuns).
+ */
 export function testImage(screen: number, version: number) {
-  return new Uint8Array(IMAGE_BYTES).fill((screen * 16 + version) & 0xff);
+  const image = new Uint8Array(IMAGE_BYTES);
+  const set = (screen * 16 + version) % ROW_BYTES;
+  for (let row = 0; row < IMAGE_BYTES; row += ROW_BYTES) {
+    image.fill(0xff, row, row + set);
+  }
+  return image;
+}
+
+/**
+ * The body of a 200 for /images/N: the image packed as pixel runs if the
+ * board asked for that (`packed=1`, as the firmware does), else raw.
+ */
+export function imageBody(req: HttpRequest, image: Uint8Array) {
+  return req.query.packed === "1" ? packPixelRuns(image) : image;
 }
 
 /** A firmware update the server offers: its version and encrypted OTA image. */
@@ -193,7 +212,7 @@ export class MockServer {
       if (req.query.etag === image.etag && req.query.redraw !== "1") {
         return { status: 304 };
       }
-      return { status: 200, headers: { Etag: image.etag }, body: image.body };
+      return { status: 200, headers: { Etag: image.etag }, body: imageBody(req, image.body) };
     }
     if (req.path === "/device_booted") {
       return { status: 204 };

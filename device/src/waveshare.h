@@ -69,18 +69,19 @@ class Waveshare13K
     // updating beside it
     static void shutdownAll();
 
-    // Loads `buffer` into the panel's RAM for a full update, which
+    // Loads `packed` (see shown_images.h), which must be a screen's image
+    // (is_packed_image), into the panel's RAM for a full update, which
     // startUpdate() then runs. Call init() first.
-    void loadFull(const std::array<uint8_t, 81600> &buffer);
+    void loadFull(const std::vector<uint8_t> &packed);
 
     /**
-     * Loads `buffer` into the panel's RAM for a partial update from
-     * `old_packed` (see shown_images.h), which must be what the panel shows:
-     * only the pixels that differ are driven, in about a second and without
-     * flashing. False, having sent nothing, if `old_packed` isn't an image;
-     * then the caller loads a full update instead. Call init() first.
+     * Loads `packed` (as for loadFull) into the panel's RAM for a partial
+     * update from `old_packed`, which must be what the panel shows: only the
+     * pixels that differ are driven, in about a second and without flashing.
+     * False, having sent nothing, if `old_packed` isn't an image; then the
+     * caller loads a full update instead. Call init() first.
      */
-    bool loadPartial(const std::vector<uint8_t> &old_packed, const std::array<uint8_t, 81600> &buffer);
+    bool loadPartial(const std::vector<uint8_t> &old_packed, const std::vector<uint8_t> &packed);
 
     // Gets the panel ready to run the update loaded (loadFull or
     // loadPartial): for a partial one, loads its waveform, which keeps the
@@ -107,6 +108,7 @@ class Waveshare13K
 
   private:
     void setRamCounters();
+    void sendPacked(const std::vector<uint8_t> &packed);
     void loadPartialWaveform();
 
     void sendCommand(uint8_t command);

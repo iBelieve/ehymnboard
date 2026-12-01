@@ -8,7 +8,41 @@
 namespace
 {
 
-constexpr std::size_t PANEL_BYTES = 81600;
+constexpr std::size_t PANEL_BYTES = IMAGE_BYTES;
+
+void push_varint(std::vector<uint8_t> &packed, std::size_t value)
+{
+    while (value >= 0x80U)
+    {
+        packed.push_back(static_cast<uint8_t>(0x80U | (value & 0x7FU)));
+        value >>= 7U;
+    }
+    packed.push_back(static_cast<uint8_t>(value));
+}
+
+// Packs an image as the server does (web/src/shared/pixel-runs.ts), a bit at a time
+std::vector<uint8_t> pack(const std::vector<uint8_t> &image)
+{
+    std::vector<uint8_t> packed;
+    unsigned bit = 1;
+    std::size_t length = 0;
+    for (const uint8_t byte : image)
+    {
+        for (unsigned b = 8; b-- > 0;)
+        {
+            if (((static_cast<unsigned>(byte) >> b) & 1U) == bit)
+            {
+                length++;
+                continue;
+            }
+            push_varint(packed, length);
+            bit ^= 1U;
+            length = 1;
+        }
+    }
+    push_varint(packed, length);
+    return packed;
+}
 
 std::vector<uint8_t> unpack(const std::vector<uint8_t> &packed, std::size_t size, bool &ok)
 {
@@ -47,64 +81,62 @@ rc::Gen<std::vector<uint8_t>> image()
 
 } // namespace
 
-TEST(PixelRuns, PacksAWhitePanelToOneRun)
+// The same examples as the server's tests (web/test/pixel-runs.test.ts), so
+// both ends agree on the format
+TEST(PixelRuns, UnpacksAWhitePanelFromOneRun)
 {
-    const std::vector<uint8_t> white(PANEL_BYTES, 0xFF);
-    const auto packed = pack_pixel_runs(white.data(), white.size(), 100);
-    ASSERT_TRUE(packed);
     // 652,800 white pixels: one varint
-    EXPECT_EQ(*packed, (std::vector<uint8_t>{0x80, 0xEC, 0x27}));
+    bool ok = false;
+    EXPECT_EQ(unpack({0x80, 0xEC, 0x27}, PANEL_BYTES, ok), std::vector<uint8_t>(PANEL_BYTES, 0xFF));
+    EXPECT_TRUE(ok);
 }
 
 TEST(PixelRuns, StartsWithAnEmptyRunOfWhiteForABlackFirstPixel)
 {
-    const std::vector<uint8_t> image{0x7F, 0xFF};
-    const auto packed = pack_pixel_runs(image.data(), image.size(), 100);
-    ASSERT_TRUE(packed);
-    EXPECT_EQ(*packed, (std::vector<uint8_t>{0, 1, 15}));
+    bool ok = false;
+    EXPECT_EQ(unpack({0, 1, 15}, 2, ok), (std::vector<uint8_t>{0x7F, 0xFF}));
+    EXPECT_TRUE(ok);
+    EXPECT_EQ(pack({0x7F, 0xFF}), (std::vector<uint8_t>{0, 1, 15}));
 }
 
-TEST(PixelRuns, PacksScreensOfTextToAFewKB)
+TEST(PixelRuns, UnpacksScreensOfTextFromAFewKB)
 {
     const auto image = panel_with_bars(4);
-    const auto packed = pack_pixel_runs(image.data(), image.size(), ShownImages::BUDGET_BYTES);
-    ASSERT_TRUE(packed);
-    EXPECT_LT(packed->size(), 8000U);
+    const auto packed = pack(image);
+    EXPECT_LT(packed.size(), 8000U);
     bool ok = false;
-    EXPECT_EQ(unpack(*packed, image.size(), ok), image);
+    EXPECT_EQ(unpack(packed, image.size(), ok), image);
     EXPECT_TRUE(ok);
+    EXPECT_TRUE(is_packed_image(packed));
 }
 
-TEST(PixelRuns, GivesUpOnAnImageOverTheLimit)
+TEST(PixelRuns, KnowsAScreenFromAnythingElse)
 {
-    // Every other pixel black: 652,800 runs
-    const std::vector<uint8_t> checkered(PANEL_BYTES, 0xAA);
-    EXPECT_FALSE(pack_pixel_runs(checkered.data(), checkered.size(), ShownImages::BUDGET_BYTES));
-    // Exactly at the limit is fine
-    const std::vector<uint8_t> image{0xAA};
-    ASSERT_TRUE(pack_pixel_runs(image.data(), image.size(), 8));
-    EXPECT_FALSE(pack_pixel_runs(image.data(), image.size(), 7));
+    EXPECT_TRUE(is_packed_image({0x80, 0xEC, 0x27}));
+    // One pixel short, one too many, cut short, and nothing at all
+    EXPECT_FALSE(is_packed_image({0xFF, 0xEB, 0x27}));
+    EXPECT_FALSE(is_packed_image({0x80, 0xEC, 0x27, 1}));
+    EXPECT_FALSE(is_packed_image({0x80, 0xEC}));
+    EXPECT_FALSE(is_packed_image({}));
+    // The raw image, as a server that doesn't pack it would send
+    EXPECT_FALSE(is_packed_image(panel_with_bars(2)));
 }
 
-RC_GTEST_PROP(PixelRuns, UnpacksWhatItPacked, ())
+RC_GTEST_PROP(PixelRuns, UnpacksWhatWasPacked, ())
 {
     const auto original = *image();
-    const auto packed = pack_pixel_runs(original.data(), original.size(), original.size() * 8 * 4 + 4);
-    RC_ASSERT(packed.has_value());
     bool ok = false;
-    RC_ASSERT(unpack(*packed, original.size(), ok) == original);
+    RC_ASSERT(unpack(pack(original), original.size(), ok) == original);
     RC_ASSERT(ok);
 }
 
 RC_GTEST_PROP(PixelRuns, RejectsPackedImagesOfAnotherSize, ())
 {
     const auto original = *image().as("image");
-    const auto packed = pack_pixel_runs(original.data(), original.size(), original.size() * 32 + 4);
-    RC_ASSERT(packed.has_value());
     const auto other = *rc::gen::suchThat(rc::gen::inRange<std::size_t>(0, 200),
                                           [&original](std::size_t s) { return s != original.size(); });
     bool ok = true;
-    unpack(*packed, other, ok);
+    unpack(pack(original), other, ok);
     RC_ASSERT(!ok);
 }
 
@@ -142,7 +174,7 @@ static void draw_all_fully(ShownImages &shown, const std::vector<uint8_t> &image
 {
     for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
     {
-        shown.loaded(screen, image.data(), image.size());
+        shown.loaded(screen, pack(image));
         shown.drawn(screen, false);
     }
 }
@@ -157,7 +189,7 @@ TEST(ShownImages, KeepsWhatAPanelShowsForItsNextPartialUpdate)
 {
     ShownImages shown;
     const auto image = panel_with_bars(2);
-    shown.loaded(1, image.data(), image.size());
+    shown.loaded(1, pack(image));
     shown.drawn(1, false);
     ASSERT_NE(shown.for_partial(1), nullptr);
     EXPECT_EQ(shown.for_partial(0), nullptr);
@@ -171,17 +203,17 @@ TEST(ShownImages, MakesEveryFifthUpdateAFullOne)
 {
     ShownImages shown;
     const auto image = panel_with_bars(1);
-    shown.loaded(0, image.data(), image.size());
+    shown.loaded(0, pack(image));
     shown.drawn(0, false);
     for (int i = 0; i < ShownImages::PARTIALS_BEFORE_FULL; i++)
     {
         ASSERT_NE(shown.for_partial(0), nullptr) << "partial update " << i + 1;
-        shown.loaded(0, image.data(), image.size());
+        shown.loaded(0, pack(image));
         shown.drawn(0, true);
     }
     EXPECT_EQ(shown.for_partial(0), nullptr);
     // The full update starts the count again
-    shown.loaded(0, image.data(), image.size());
+    shown.loaded(0, pack(image));
     shown.drawn(0, false);
     EXPECT_NE(shown.for_partial(0), nullptr);
 }
@@ -189,15 +221,18 @@ TEST(ShownImages, MakesEveryFifthUpdateAFullOne)
 TEST(ShownImages, DropsAnImageThatDoesntFitBesideTheOthers)
 {
     ShownImages shown;
-    // About 10 KB packed each: two fit the budget, the third doesn't
+    // About 20 KB packed each: two fit the budget, the third doesn't
     std::vector<uint8_t> busy(PANEL_BYTES, 0xFF);
-    for (std::size_t i = 0; i < 5000; i++)
+    for (std::size_t i = 0; i < 10000; i++)
     {
-        busy.at(i * 16) = 0x00;
+        busy.at(i * 8) = 0x00;
     }
+    const auto packed = pack(busy);
+    ASSERT_LT(2 * packed.size(), ShownImages::BUDGET_BYTES);
+    ASSERT_GT(3 * packed.size(), ShownImages::BUDGET_BYTES);
     for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
     {
-        shown.loaded(screen, busy.data(), busy.size());
+        shown.loaded(screen, packed);
         shown.drawn(screen, false);
     }
     EXPECT_NE(shown.for_partial(0), nullptr);
@@ -206,7 +241,7 @@ TEST(ShownImages, DropsAnImageThatDoesntFitBesideTheOthers)
     EXPECT_LE(shown.packed_bytes(), ShownImages::BUDGET_BYTES);
 
     // A panel's own old image doesn't count against its new one
-    shown.loaded(1, busy.data(), busy.size());
+    shown.loaded(1, packed);
     shown.drawn(1, false);
     EXPECT_NE(shown.for_partial(1), nullptr);
 }

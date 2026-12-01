@@ -83,7 +83,8 @@ must sit still, so keep it that way.
 The board keeps a WebSocket open to the server (`wss://hymnboard.sonrise.io/ws`,
 over TLS on port 443 like everything else it fetches; see "TLS" below) and the
 server pushes it what to show; it doesn't poll. Images still come from `GET /images/N`, only
-when one changes. The client is our own, on lwIP's raw TCP API
+when one changes, and with `packed=1`, which has the server send them packed
+as runs of pixels (see below) rather than as 81,600 raw bytes. The client is our own, on lwIP's raw TCP API
 (`src/ws_client.cpp`), over host-tested framing and handshake code
 (`ws_frame`, `ws_handshake`) that passes the Autobahn test suite (see
 [emulator/autobahn/README.md](emulator/autobahn/README.md)).
@@ -112,8 +113,14 @@ and the register writes are Waveshare's own, from their 13.3" (K) driver.
 The controller compares the new image (BW RAM) with the old one (RED RAM),
 but the board cuts the panel's power after every update, which loses both,
 so the board keeps what each panel shows, packed as runs of pixels
-(`src/shown_images.cpp`): a screen of hymn numbers packs to a few KB, and
-all three get at most 20 KB of RAM, which leaves TLS the spare heap it needs. An image that doesn't fit is let go and
+(`src/shown_images.cpp`). That's the form the server sends images in
+(`packed=1`, `web/src/shared/pixel-runs.ts`), so the board keeps each
+download as it came, checks that it unpacks to exactly a screen before any
+panel sees it, and unpacks it straight into the panel's RAM: it never holds
+an 81,600-byte image. A screen of hymn numbers packs to a few KB, the busiest
+text to under 30 KB, and the board takes up to 48 KB for one; the images kept
+get at most 48 KB of RAM in all, which, beside a download, leaves TLS the
+spare heap it needs. An image that doesn't fit is let go and
 that panel's next update is a full one. So is the first update after a boot
 or after the server turns the option on, every fifth update (to clear any
 ghosting), and the nightly `redraw`, which also starts that count again. Each
@@ -128,8 +135,7 @@ firmware ignores the option.
 
 When the lines change on more than one screen, the panels change together,
 once every new image is downloaded, rather than one after another between
-the downloads. The board has no room for three 81,600-byte images, so each
-panel's controller holds its own: after each download the board powers that
+the downloads. Each panel's controller holds its own image meanwhile: after each download the board powers that
 panel on and writes the image to its RAM (and the old one, for a partial
 update) without starting the update. Once the downloads are done it starts
 every loaded panel's update, one straight after another, waits for all their
