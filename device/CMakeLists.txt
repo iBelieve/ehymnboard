@@ -259,6 +259,7 @@ set(FIRMWARE_SOURCES
         src/ota_slots.cpp
         src/request_path.cpp
         src/saved_state.cpp
+        src/shown_images.cpp
         src/state.cpp
         src/tls.cpp
         src/update_notes.cpp
