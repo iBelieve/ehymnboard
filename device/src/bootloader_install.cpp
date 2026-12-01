@@ -22,8 +22,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
-#include <memory>
-#include <new>
+#include <vector>
 
 #include "boot_flash.h"
 #include "flash_write.h"
@@ -207,16 +206,13 @@ void commit()
     }
     // As it does: the whole sector rewritten with the one flag cleared. On
     // the heap, as more than the main stack would hold, and only for this
-    // rare moment (a static buffer would cost the heap TLS needs all along)
-    const std::unique_ptr<uint8_t[]> sector(new (std::nothrow) uint8_t[boot::SECTOR_SIZE]);
-    if (!sector)
-    {
-        printf("Bootloader: out of memory committing to pico_fota_bootloader\n");
-        return;
-    }
-    memcpy(sector.get(), boot::flash_at(INFO_OFFSET), boot::SECTOR_SIZE);
-    memset(sector.get() + (SHOULD_ROLLBACK_OFFSET - INFO_OFFSET), 0, sizeof(uint32_t));
-    rewrite(INFO_OFFSET, boot::SECTOR_SIZE, sector.get(), boot::SECTOR_SIZE);
+    // rare moment (a static buffer would cost the heap TLS needs all along).
+    // pico_malloc panics if the heap can't spare it, as for any allocation:
+    // there's no out-of-memory result to handle here.
+    const uint8_t *info = boot::flash_at(INFO_OFFSET);
+    std::vector<uint8_t> sector(info, info + boot::SECTOR_SIZE);
+    memset(sector.data() + (SHOULD_ROLLBACK_OFFSET - INFO_OFFSET), 0, sizeof(uint32_t));
+    rewrite(INFO_OFFSET, boot::SECTOR_SIZE, sector.data(), sector.size());
 }
 
 } // namespace old_bootloader

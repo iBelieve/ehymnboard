@@ -636,6 +636,9 @@ static bool ota_check_for_update()
     }
 
     printf("OTA: downloaded and verified %u bytes, installing %s\n", (unsigned)size, version.c_str());
+    // The download's TLS peak, with whatever the panels hold, as the reboot
+    // leaves no other record of it
+    tls_log_memory();
 
     // Reboots into the bootloader, which starts the new firmware on trial
     install_update(size, version);

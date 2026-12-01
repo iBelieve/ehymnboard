@@ -78,4 +78,6 @@ export function assertHeapHeadroom(emu: Emulator) {
     assert.ok(free >= HEAP_HEADROOM, `only ${free} bytes free at the peak`);
   }
   assert.equal(count(emu, "TLS: out of memory"), 0);
+  // pico_malloc panics when the heap runs out, before mbedTLS hears of it
+  assert.equal(count(emu, "*** PANIC ***"), 0);
 }
