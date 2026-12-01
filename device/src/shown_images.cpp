@@ -111,12 +111,13 @@ class BitWriter
 } // namespace
 
 // Reads the varint at `at`, moving past it; nothing if it's cut short or too long
-static std::optional<std::size_t> read_varint(const std::vector<uint8_t> &packed, std::size_t &at)
+static std::optional<std::size_t> read_varint(PackedImage packed, std::size_t &at)
 {
     std::size_t value = 0;
-    for (unsigned i = 0; i < MAX_VARINT_BYTES && at < packed.size(); i++)
+    for (unsigned i = 0; i < MAX_VARINT_BYTES && at < packed.size; i++)
     {
-        const unsigned byte = packed[at++];
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): `at` is checked against its size
+        const unsigned byte = packed.data[at++];
         value |= static_cast<std::size_t>(byte & 0x7FU) << (7U * i);
         if ((byte & 0x80U) == 0)
         {
@@ -126,17 +127,17 @@ static std::optional<std::size_t> read_varint(const std::vector<uint8_t> &packed
     return std::nullopt;
 }
 
-bool is_packed_image(const std::vector<uint8_t> &packed)
+bool is_packed_image(PackedImage packed)
 {
     return unpack_pixel_runs(packed, IMAGE_BYTES, [](const uint8_t *, std::size_t) {});
 }
 
-bool unpack_pixel_runs(const std::vector<uint8_t> &packed, std::size_t size,
+bool unpack_pixel_runs(PackedImage packed, std::size_t size,
                        const std::function<void(const uint8_t *chunk, std::size_t length)> &sink)
 {
     BitWriter out(size, sink);
     bool bit = true;
-    for (std::size_t at = 0; at < packed.size();)
+    for (std::size_t at = 0; at < packed.size;)
     {
         const auto length = read_varint(packed, at);
         if (!length || !out.write(bit, *length))
@@ -148,14 +149,20 @@ bool unpack_pixel_runs(const std::vector<uint8_t> &packed, std::size_t size,
     return out.finish();
 }
 
-const std::vector<uint8_t> *ShownImages::for_partial(std::size_t screen) const
+ShownImages::ShownImages()
+{
+    storage_.reserve(BUDGET_BYTES);
+}
+
+std::optional<PackedImage> ShownImages::for_partial(std::size_t screen) const
 {
     const auto &shown = screens_.at(screen);
-    if (!shown.packed || shown.partials >= PARTIALS_BEFORE_FULL)
+    if (!shown.kept || shown.partials >= PARTIALS_BEFORE_FULL)
     {
-        return nullptr;
+        return std::nullopt;
     }
-    return &*shown.packed;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): offset is within storage_
+    return PackedImage{storage_.data() + shown.offset, shown.size};
 }
 
 void ShownImages::drawn(std::size_t screen, bool partial)
@@ -164,35 +171,57 @@ void ShownImages::drawn(std::size_t screen, bool partial)
     shown.partials = partial ? shown.partials + 1 : 0;
 }
 
-void ShownImages::loaded(std::size_t screen, std::vector<uint8_t> packed)
+void ShownImages::drop(std::size_t screen)
 {
-    auto &shown = screens_.at(screen);
-    shown.packed.reset();
-    if (packed_bytes() + packed.size() <= BUDGET_BYTES)
+    auto &dropped = screens_.at(screen);
+    if (!dropped.kept)
     {
-        shown.packed = std::move(packed);
+        return;
     }
+    const auto begin = storage_.begin() + static_cast<std::ptrdiff_t>(dropped.offset);
+    storage_.erase(begin, begin + static_cast<std::ptrdiff_t>(dropped.size));
+    for (auto &shown : screens_)
+    {
+        if (shown.kept && shown.offset > dropped.offset)
+        {
+            shown.offset -= dropped.size;
+        }
+    }
+    dropped.kept = false;
+    dropped.size = 0;
+}
+
+void ShownImages::loaded(std::size_t screen, PackedImage packed)
+{
+    drop(screen);
+    // Within the capacity reserved, so it never allocates
+    if (storage_.size() + packed.size > BUDGET_BYTES)
+    {
+        return;
+    }
+    auto &shown = screens_.at(screen);
+    shown.kept = true;
+    shown.offset = storage_.size();
+    shown.size = packed.size;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic): the packed image's own bytes
+    storage_.insert(storage_.end(), packed.data, packed.data + packed.size);
 }
 
 void ShownImages::forget()
 {
-    for (auto &shown : screens_)
+    for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
     {
-        shown = Shown{};
+        forget(screen);
     }
 }
 
 void ShownImages::forget(std::size_t screen)
 {
-    screens_.at(screen) = Shown{};
+    drop(screen);
+    screens_.at(screen).partials = 0;
 }
 
 std::size_t ShownImages::packed_bytes() const
 {
-    std::size_t bytes = 0;
-    for (const auto &shown : screens_)
-    {
-        bytes += shown.packed ? shown.packed->size() : 0;
-    }
-    return bytes;
+    return storage_.size();
 }

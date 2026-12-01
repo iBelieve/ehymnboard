@@ -147,13 +147,13 @@ void Waveshare13K::shutdownAll()
 }
 
 // Unpacks an image straight into the RAM the last command chose
-void Waveshare13K::sendPacked(const std::vector<uint8_t> &packed)
+void Waveshare13K::sendPacked(PackedImage packed)
 {
     unpack_pixel_runs(packed, IMAGE_BYTES,
                       [this](const uint8_t *chunk, std::size_t length) { sendData(chunk, length); });
 }
 
-void Waveshare13K::loadFull(const std::vector<uint8_t> &packed)
+void Waveshare13K::loadFull(PackedImage packed)
 {
     printf("[%d] -> Loading image...\n", id);
     partial = false;
@@ -195,7 +195,7 @@ void Waveshare13K::loadPartialWaveform()
     waitUntilIdle();
 }
 
-bool Waveshare13K::loadPartial(const std::vector<uint8_t> &old_packed, const std::vector<uint8_t> &packed)
+bool Waveshare13K::loadPartial(PackedImage old_packed, PackedImage packed)
 {
     printf("[%d] -> Loading image (partial)...\n", id);
     // The old image goes in the "red" RAM, which display mode 2 compares

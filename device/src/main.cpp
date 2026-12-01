@@ -40,7 +40,6 @@
 #include <optional>
 #include <stdio.h>
 #include <string>
-#include <utility>
 #include <vector>
 
 // How long to wait before retrying screens whose download failed
@@ -134,7 +133,7 @@ static bool any_needs_drawing(const Screens &screens)
 // its fifth update in a row, or what it shows isn't kept
 static bool needs_full(const Screens &screens, std::size_t i)
 {
-    return screens.redraw.at(i) || screens.images.for_partial(i) == nullptr;
+    return screens.redraw.at(i) || !screens.images.for_partial(i);
 }
 
 namespace
@@ -300,8 +299,7 @@ static void load_screen(Screens &screens, const Round &round, std::size_t i, Rou
     std::string etag = screens.shown.at(i);
     const bool redraw = screens.redraw.at(i);
     printf("Refreshing screen %d%s\n", screen_id, redraw ? " (redraw)" : "");
-    std::vector<uint8_t> packed;
-    const auto ret = fetch_image(screen_id, etag, redraw, packed);
+    const auto ret = fetch_image(screen_id, etag, redraw);
     if (ret == FetchImageResult::ERROR)
     {
         printf("Refreshing screen %d failed (ret=%d), will retry\n", screen_id, (int)ret);
@@ -316,11 +314,12 @@ static void load_screen(Screens &screens, const Round &round, std::size_t i, Rou
     }
 
     printf(redraw ? "Redrawing screen %d\n" : "New image for screen %d\n", screen_id);
+    const auto packed = fetched_image();
     auto &panel = *screens.panels.at(i);
-    const auto *old = round.partial ? screens.images.for_partial(i) : nullptr;
+    const auto old = round.partial ? screens.images.for_partial(i) : std::nullopt;
     auto &loaded = results.loaded.at(i);
     panel.init();
-    loaded.partial = old != nullptr && panel.loadPartial(*old, packed);
+    loaded.partial = old && panel.loadPartial(*old, packed);
     if (!loaded.partial)
     {
         panel.loadFull(packed);
@@ -329,7 +328,7 @@ static void load_screen(Screens &screens, const Round &round, std::size_t i, Rou
     // one takes its place, as it came
     if (screens.partial_refresh)
     {
-        screens.images.loaded(i, std::move(packed));
+        screens.images.loaded(i, packed);
     }
     loaded.loaded = true;
     loaded.etag = etag;
@@ -424,11 +423,11 @@ static bool draw_loaded(Screens &screens, RoundResults &results)
 // it just drew
 static void log_kept(const ShownImages &images, std::size_t i)
 {
-    const auto *kept = images.for_partial(i);
-    if (kept != nullptr)
+    const auto kept = images.for_partial(i);
+    if (kept)
     {
         printf("Screen %d's image kept for partial refresh (%u bytes packed, %u in all)\n", static_cast<int>(i + 1),
-               static_cast<unsigned>(kept->size()), static_cast<unsigned>(images.packed_bytes()));
+               static_cast<unsigned>(kept->size), static_cast<unsigned>(images.packed_bytes()));
     }
     else
     {

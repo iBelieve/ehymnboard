@@ -21,10 +21,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <vector>
 
 #include "lwip/apps/http_client.h"
 #include "pico/stdlib.h"
+#include "shown_images.h"
 
 enum class FetchImageResult : uint8_t
 {
@@ -34,12 +34,16 @@ enum class FetchImageResult : uint8_t
 };
 
 // The most a screen's image may take packed. The busiest screens the server's
-// rasterizer draws take under 30 KB (web/test/pixel-runs.test.ts); this
-// leaves room beside the images kept for partial refresh and TLS's peak
-inline constexpr std::size_t MAX_PACKED_IMAGE_BYTES = 48 * 1024;
+// rasterizer draws take under 28 KB (web/test/pixel-runs.test.ts). The
+// buffer for it is allocated once, at boot (see fetch_image.cpp)
+inline constexpr std::size_t MAX_PACKED_IMAGE_BYTES = 32 * 1024;
 
 // Downloads a screen's image, packed as pixel runs (see shown_images.h),
-// into `packed`, unless `etag` is current (a 304). A redraw (`redraw`, see
-// "redraw" in board_messages.h) asks for it even then. A new image is only
-// NEW_IMAGE once it's checked to unpack to exactly a screen.
-FetchImageResult fetch_image(int image, std::string &etag, bool redraw, std::vector<uint8_t> &packed);
+// unless `etag` is current (a 304). A redraw (`redraw`, see "redraw" in
+// board_messages.h) asks for it even then. A new image is only NEW_IMAGE once
+// it's checked to unpack to exactly a screen; then fetched_image() has it
+// until the next call.
+FetchImageResult fetch_image(int image, std::string &etag, bool redraw);
+
+// The image the last fetch_image() that answered NEW_IMAGE downloaded
+PackedImage fetched_image();

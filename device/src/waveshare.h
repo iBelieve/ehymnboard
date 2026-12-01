@@ -23,10 +23,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 #include "gpio.h"
 #include "pico/stdlib.h"
+#include "shown_images.h"
 #include "spi.h"
 #include "utils.h"
 
@@ -72,7 +72,7 @@ class Waveshare13K
     // Loads `packed` (see shown_images.h), which must be a screen's image
     // (is_packed_image), into the panel's RAM for a full update, which
     // startUpdate() then runs. Call init() first.
-    void loadFull(const std::vector<uint8_t> &packed);
+    void loadFull(PackedImage packed);
 
     /**
      * Loads `packed` (as for loadFull) into the panel's RAM for a partial
@@ -81,7 +81,7 @@ class Waveshare13K
      * False, having sent nothing, if `old_packed` isn't an image; then the
      * caller loads a full update instead. Call init() first.
      */
-    bool loadPartial(const std::vector<uint8_t> &old_packed, const std::vector<uint8_t> &packed);
+    bool loadPartial(PackedImage old_packed, PackedImage packed);
 
     // Gets the panel ready to run the update loaded (loadFull or
     // loadPartial): for a partial one, loads its waveform, which keeps the
@@ -108,7 +108,7 @@ class Waveshare13K
 
   private:
     void setRamCounters();
-    void sendPacked(const std::vector<uint8_t> &packed);
+    void sendPacked(PackedImage packed);
     void loadPartialWaveform();
 
     void sendCommand(uint8_t command);

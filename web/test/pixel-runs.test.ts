@@ -7,7 +7,7 @@ import { SCREEN_BYTES } from "../src/shared/screen";
 
 // The most a board takes an image packed (MAX_PACKED_IMAGE_BYTES in
 // device/src/fetch_image.h)
-const BOARD_MAX_PACKED_BYTES = 48 * 1024;
+const BOARD_MAX_PACKED_BYTES = 32 * 1024;
 
 /** Unpacks pixel runs as the board does, or throws if they aren't an image of `size` bytes. */
 function unpack(packed: Uint8Array, size: number): Uint8Array {
@@ -85,16 +85,16 @@ describe("packPixelRuns", () => {
   });
 
   test("packs the busiest screens found well under what a board takes", () => {
-    // The busiest of every character up to U+2200 repeated to fill both
-    // lines (the fraction slash's diagonal strokes), and a line of the
-    // narrowest letter
+    // The busiest found of every character up to U+2200 repeated across both
+    // lines (the fraction slash's diagonal strokes, 70 times), and lines of
+    // the narrowest and widest letters
     for (const [line1, line2] of [
-      ["⁄".repeat(50), "⁄".repeat(50)],
+      ["⁄".repeat(70), "⁄".repeat(70)],
       ["I".repeat(24), "I".repeat(24)],
       ["W".repeat(20), "M".repeat(20)],
     ] as const) {
       const packed = packPixelRuns(renderScreen(getFont(), line1, line2));
-      expect(packed.length, line1).toBeLessThan(30 * 1024);
+      expect(packed.length, line1).toBeLessThan(28 * 1024);
       expect(packed.length).toBeLessThan(BOARD_MAX_PACKED_BYTES);
     }
   });

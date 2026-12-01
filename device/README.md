@@ -114,13 +114,15 @@ The controller compares the new image (BW RAM) with the old one (RED RAM),
 but the board cuts the panel's power after every update, which loses both,
 so the board keeps what each panel shows, packed as runs of pixels
 (`src/shown_images.cpp`). That's the form the server sends images in
-(`packed=1`, `web/src/shared/pixel-runs.ts`), so the board keeps each
-download as it came, checks that it unpacks to exactly a screen before any
-panel sees it, and unpacks it straight into the panel's RAM: it never holds
-an 81,600-byte image. A screen of hymn numbers packs to a few KB, the busiest
-text to under 30 KB, and the board takes up to 48 KB for one; the images kept
-get at most 48 KB of RAM in all, which, beside a download, leaves TLS the
-spare heap it needs. An image that doesn't fit is let go and
+(`packed=1`, `web/src/shared/pixel-runs.ts`), so the board checks that each
+download unpacks to exactly a screen before any panel sees it, unpacks it
+straight into the panel's RAM, and keeps a copy as it came: it never holds an
+81,600-byte image. A screen of hymn numbers packs to a few KB and the busiest
+text to under 28 KB. The board takes up to 32 KB for a download and keeps up
+to 32 KB of images in all, each in a buffer allocated once at boot (a block
+that big allocated later could find the heap too fragmented, and running out
+of memory panics). Together they take 64 KB, where the 81,600-byte image
+buffer and up to 20 KB of packed images they replaced took up to 100 KB. An image that doesn't fit is let go and
 that panel's next update is a full one. So is the first update after a boot
 or after the server turns the option on, every fifth update (to clear any
 ghosting), and the nightly `redraw`, which also starts that count again. Each
@@ -240,8 +242,8 @@ settings; it checks only the live server, so check a new one the same way
 before moving to it. To add a root, append it with a `# Name:` line and
 release firmware before the server switches.
 
-A full handshake beside the open socket peaks at about 45 KB of the 165 KB
-heap (the board logs `TLS: heap …` after each round of downloads). lwIP's
+A full handshake beside the open socket peaks at about 45 KB of the 105 KB
+of heap left beside the 64 KB of image buffers (the board logs `TLS: heap …` after each round of downloads). lwIP's
 TCP window holds a whole 16 KB TLS record, which mbedTLS needs before it can
 decrypt any of it.
 

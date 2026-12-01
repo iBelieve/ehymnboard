@@ -19,6 +19,7 @@
 #include "fetch_image.h"
 
 #include <string>
+#include <vector>
 
 #include "http_headers.h"
 #include "pico/async_context.h"
@@ -28,9 +29,15 @@
 #include "tls.h"
 #include "utils.h"
 
-// The image as it arrives, up to MAX_PACKED_IMAGE_BYTES. Here rather than in
-// the caller's vector: httpc can call back after fetch_image gives up waiting
-static std::vector<uint8_t> download;
+// The image as it arrives, up to MAX_PACKED_IMAGE_BYTES. Allocated once, before
+// main(), and never freed: a block this big allocated per download could find
+// the heap too fragmented, after a while of TLS buffers coming and going
+// beside the images kept for partial refresh, and running out panics
+static std::vector<uint8_t> download = [] {
+    std::vector<uint8_t> buffer;
+    buffer.reserve(MAX_PACKED_IMAGE_BYTES);
+    return buffer;
+}();
 // Everything the server sent, including anything past MAX_PACKED_IMAGE_BYTES
 static size_t image_bytes_received = 0;
 
@@ -48,8 +55,6 @@ struct FetchImageHttpRequest
     u32_t status_code = 0;
     // The body's Content-Length, if the server sent one
     u32_t content_length = NO_CONTENT_LENGTH;
-    // Set once fetch_image has given up waiting: what still arrives is dropped
-    bool abandoned = false;
 
     // Captured from the response headers; only adopted by the caller once
     // the full image body has been received.
@@ -57,12 +62,6 @@ struct FetchImageHttpRequest
 };
 
 } // namespace
-
-// Frees the download, which can be most of what the board keeps of the images
-static void discard_download()
-{
-    std::vector<uint8_t>().swap(download);
-}
 
 static err_t on_headers_received(httpc_state_t *connection, void *arg, struct pbuf *hdr, u16_t hdr_len,
                                  u32_t content_len)
@@ -98,21 +97,19 @@ static err_t on_http_data_received(void *arg, struct altcp_pcb *conn, struct pbu
     const auto *req = static_cast<const FetchImageHttpRequest *>(arg);
 
     image_bytes_received += p->tot_len;
-    // Kept only while fetch_image waits for it, if the server said how long
-    // it is, no longer than an image may take, and then allocated once, at
-    // that size, so the vector never takes twice that while growing.
-    // Otherwise (or past that length), keep accepting (and dropping) data so
-    // the connection finishes; fetch_image rejects the image afterwards
-    if (!req->abandoned && req->content_length <= MAX_PACKED_IMAGE_BYTES && image_bytes_received <= req->content_length)
+    // Kept only if the server said how long it is and that's no longer than
+    // an image may take, so it fits the buffer's capacity. Otherwise (or past
+    // that length), keep accepting (and dropping) data so the connection
+    // finishes; fetch_image rejects the image afterwards
+    if (req->content_length <= MAX_PACKED_IMAGE_BYTES && image_bytes_received <= req->content_length)
     {
-        download.reserve(req->content_length);
         const auto at = download.size();
         download.resize(at + p->tot_len);
         pbuf_copy_partial(p, download.data() + at, p->tot_len, 0);
     }
     else
     {
-        discard_download();
+        download.clear();
     }
 
     printf("Received %d, total %u bytes\n", p->tot_len, (unsigned)image_bytes_received);
@@ -137,7 +134,12 @@ static void on_http_req_completed(void *arg, httpc_result_t httpc_result, u32_t 
     req->result = httpc_result;
 }
 
-FetchImageResult fetch_image(int image, std::string &etag, bool redraw, std::vector<uint8_t> &packed)
+PackedImage fetched_image()
+{
+    return packed_image(download);
+}
+
+FetchImageResult fetch_image(int image, std::string &etag, bool redraw)
 {
     auto context = cyw43_arch_async_context();
 
@@ -164,7 +166,7 @@ FetchImageResult fetch_image(int image, std::string &etag, bool redraw, std::vec
     settings.result_fn = on_http_req_completed;
     settings.altcp_allocator = server_tls_allocator();
 
-    discard_download();
+    download.clear();
     image_bytes_received = 0;
 
     cyw43_arch_lwip_begin();
@@ -188,19 +190,9 @@ FetchImageResult fetch_image(int image, std::string &etag, bool redraw, std::vec
         if (absolute_time_diff_us(request_start, get_absolute_time()) > 60LL * 1000 * 1000)
         {
             printf("Fetch image HTTP request timed out after 60s waiting for completion\n");
-            // httpc can still deliver the rest: drop it, rather than hold up
-            // to MAX_PACKED_IMAGE_BYTES until the next download
-            cyw43_arch_lwip_begin();
-            req.abandoned = true;
-            discard_download();
-            cyw43_arch_lwip_end();
             return FetchImageResult::ERROR;
         }
     }
-
-    // What arrived, if anything, is the caller's now or freed
-    std::vector<uint8_t> body;
-    body.swap(download);
 
     // A 304 never has a body, but lwIP's client reports one that carries the
     // entity's Content-Length (allowed, RFC 9110 section 8.6) as
@@ -218,14 +210,14 @@ FetchImageResult fetch_image(int image, std::string &etag, bool redraw, std::vec
 
     if (req.status_code == 200)
     {
-        if (body.size() != image_bytes_received)
+        if (download.size() != image_bytes_received)
         {
             printf("Image rejected: %u bytes received, without a Content-Length of at most %u\n",
                    (unsigned)image_bytes_received, (unsigned)MAX_PACKED_IMAGE_BYTES);
             return FetchImageResult::ERROR;
         }
         // Checked before any panel sees it
-        if (!is_packed_image(body))
+        if (!is_packed_image(packed_image(download)))
         {
             printf("Image isn't a screen: %u bytes received don't unpack to %u\n", (unsigned)image_bytes_received,
                    (unsigned)IMAGE_BYTES);
@@ -240,7 +232,6 @@ FetchImageResult fetch_image(int image, std::string &etag, bool redraw, std::vec
             etag = req.new_etag;
         }
 
-        packed = std::move(body);
         return FetchImageResult::NEW_IMAGE;
     }
     else if (req.status_code == 304)

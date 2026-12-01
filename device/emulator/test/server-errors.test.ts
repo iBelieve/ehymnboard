@@ -43,7 +43,7 @@ const badResponses: [name: string, response: HttpResponse, message: RegExp][] = 
   [
     "an image that isn't packed",
     { status: 200, headers: { Etag: "bad" }, body: testImage(1, 9) },
-    /Image rejected: 81600 bytes received, without a Content-Length of at most 49152/,
+    /Image rejected: 81600 bytes received, without a Content-Length of at most 32768/,
   ],
 ];
 for (const [name, response, message] of badResponses) {

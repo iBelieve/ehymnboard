@@ -1,5 +1,6 @@
 #include "shown_images.h"
 
+#include <array>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -44,7 +45,7 @@ std::vector<uint8_t> pack(const std::vector<uint8_t> &image)
     return packed;
 }
 
-std::vector<uint8_t> unpack(const std::vector<uint8_t> &packed, std::size_t size, bool &ok)
+std::vector<uint8_t> unpack(PackedImage packed, std::size_t size, bool &ok)
 {
     std::vector<uint8_t> image;
     ok = unpack_pixel_runs(packed, size, [&image](const uint8_t *chunk, std::size_t length) {
@@ -53,6 +54,17 @@ std::vector<uint8_t> unpack(const std::vector<uint8_t> &packed, std::size_t size
         image.insert(image.end(), chunk, chunk + length);
     });
     return image;
+}
+
+std::vector<uint8_t> unpack(const std::vector<uint8_t> &packed, std::size_t size, bool &ok)
+{
+    return unpack(packed_image(packed), size, ok);
+}
+
+// Whether a vector of bytes unpacks to a screen
+bool is_screen(const std::vector<uint8_t> &packed)
+{
+    return is_packed_image(packed_image(packed));
 }
 
 // A white panel with black bars across it, like lines of large text
@@ -107,19 +119,19 @@ TEST(PixelRuns, UnpacksScreensOfTextFromAFewKB)
     bool ok = false;
     EXPECT_EQ(unpack(packed, image.size(), ok), image);
     EXPECT_TRUE(ok);
-    EXPECT_TRUE(is_packed_image(packed));
+    EXPECT_TRUE(is_screen(packed));
 }
 
 TEST(PixelRuns, KnowsAScreenFromAnythingElse)
 {
-    EXPECT_TRUE(is_packed_image({0x80, 0xEC, 0x27}));
+    EXPECT_TRUE(is_screen({0x80, 0xEC, 0x27}));
     // One pixel short, one too many, cut short, and nothing at all
-    EXPECT_FALSE(is_packed_image({0xFF, 0xEB, 0x27}));
-    EXPECT_FALSE(is_packed_image({0x80, 0xEC, 0x27, 1}));
-    EXPECT_FALSE(is_packed_image({0x80, 0xEC}));
-    EXPECT_FALSE(is_packed_image({}));
+    EXPECT_FALSE(is_screen({0xFF, 0xEB, 0x27}));
+    EXPECT_FALSE(is_screen({0x80, 0xEC, 0x27, 1}));
+    EXPECT_FALSE(is_screen({0x80, 0xEC}));
+    EXPECT_FALSE(is_screen(std::vector<uint8_t>{}));
     // The raw image, as a server that doesn't pack it would send
-    EXPECT_FALSE(is_packed_image(panel_with_bars(2)));
+    EXPECT_FALSE(is_screen(panel_with_bars(2)));
 }
 
 RC_GTEST_PROP(PixelRuns, UnpacksWhatWasPacked, ())
@@ -164,7 +176,7 @@ static void expect_none_kept(const ShownImages &shown)
 {
     for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
     {
-        EXPECT_EQ(shown.for_partial(screen), nullptr) << "screen " << screen + 1;
+        EXPECT_FALSE(shown.for_partial(screen)) << "screen " << screen + 1;
     }
     EXPECT_EQ(shown.packed_bytes(), 0U);
 }
@@ -174,7 +186,7 @@ static void draw_all_fully(ShownImages &shown, const std::vector<uint8_t> &image
 {
     for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
     {
-        shown.loaded(screen, pack(image));
+        shown.loaded(screen, packed_image(pack(image)));
         shown.drawn(screen, false);
     }
 }
@@ -189,41 +201,41 @@ TEST(ShownImages, KeepsWhatAPanelShowsForItsNextPartialUpdate)
 {
     ShownImages shown;
     const auto image = panel_with_bars(2);
-    shown.loaded(1, pack(image));
+    shown.loaded(1, packed_image(pack(image)));
     shown.drawn(1, false);
-    ASSERT_NE(shown.for_partial(1), nullptr);
-    EXPECT_EQ(shown.for_partial(0), nullptr);
+    ASSERT_TRUE(shown.for_partial(1));
+    EXPECT_FALSE(shown.for_partial(0));
     bool ok = false;
     EXPECT_EQ(unpack(*shown.for_partial(1), image.size(), ok), image);
     EXPECT_TRUE(ok);
-    EXPECT_EQ(shown.packed_bytes(), shown.for_partial(1)->size());
+    EXPECT_EQ(shown.packed_bytes(), shown.for_partial(1)->size);
 }
 
 TEST(ShownImages, MakesEveryFifthUpdateAFullOne)
 {
     ShownImages shown;
     const auto image = panel_with_bars(1);
-    shown.loaded(0, pack(image));
+    shown.loaded(0, packed_image(pack(image)));
     shown.drawn(0, false);
     for (int i = 0; i < ShownImages::PARTIALS_BEFORE_FULL; i++)
     {
-        ASSERT_NE(shown.for_partial(0), nullptr) << "partial update " << i + 1;
-        shown.loaded(0, pack(image));
+        ASSERT_TRUE(shown.for_partial(0)) << "partial update " << i + 1;
+        shown.loaded(0, packed_image(pack(image)));
         shown.drawn(0, true);
     }
-    EXPECT_EQ(shown.for_partial(0), nullptr);
+    EXPECT_FALSE(shown.for_partial(0));
     // The full update starts the count again
-    shown.loaded(0, pack(image));
+    shown.loaded(0, packed_image(pack(image)));
     shown.drawn(0, false);
-    EXPECT_NE(shown.for_partial(0), nullptr);
+    EXPECT_TRUE(shown.for_partial(0));
 }
 
 TEST(ShownImages, DropsAnImageThatDoesntFitBesideTheOthers)
 {
     ShownImages shown;
-    // About 20 KB packed each: two fit the budget, the third doesn't
+    // About 12 KB packed each: two fit the budget, the third doesn't
     std::vector<uint8_t> busy(PANEL_BYTES, 0xFF);
-    for (std::size_t i = 0; i < 10000; i++)
+    for (std::size_t i = 0; i < 6000; i++)
     {
         busy.at(i * 8) = 0x00;
     }
@@ -232,18 +244,18 @@ TEST(ShownImages, DropsAnImageThatDoesntFitBesideTheOthers)
     ASSERT_GT(3 * packed.size(), ShownImages::BUDGET_BYTES);
     for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
     {
-        shown.loaded(screen, packed);
+        shown.loaded(screen, packed_image(packed));
         shown.drawn(screen, false);
     }
-    EXPECT_NE(shown.for_partial(0), nullptr);
-    EXPECT_NE(shown.for_partial(1), nullptr);
-    EXPECT_EQ(shown.for_partial(2), nullptr);
+    EXPECT_TRUE(shown.for_partial(0));
+    EXPECT_TRUE(shown.for_partial(1));
+    EXPECT_FALSE(shown.for_partial(2));
     EXPECT_LE(shown.packed_bytes(), ShownImages::BUDGET_BYTES);
 
     // A panel's own old image doesn't count against its new one
-    shown.loaded(1, packed);
+    shown.loaded(1, packed_image(packed));
     shown.drawn(1, false);
-    EXPECT_NE(shown.for_partial(1), nullptr);
+    EXPECT_TRUE(shown.for_partial(1));
 }
 
 TEST(ShownImages, ForgetsEveryPanel)
@@ -260,8 +272,31 @@ TEST(ShownImages, ForgetsOnePanel)
     draw_all_fully(shown, panel_with_bars(3));
     shown.forget(1);
     // Fatal: both are dereferenced below
-    ASSERT_NE(shown.for_partial(0), nullptr);
-    EXPECT_EQ(shown.for_partial(1), nullptr);
-    ASSERT_NE(shown.for_partial(2), nullptr);
-    EXPECT_EQ(shown.packed_bytes(), shown.for_partial(0)->size() + shown.for_partial(2)->size());
+    ASSERT_TRUE(shown.for_partial(0));
+    EXPECT_FALSE(shown.for_partial(1));
+    ASSERT_TRUE(shown.for_partial(2));
+    EXPECT_EQ(shown.packed_bytes(), shown.for_partial(0)->size + shown.for_partial(2)->size);
+}
+
+TEST(ShownImages, KeepsTheOthersIntactWhenOneIsReplaced)
+{
+    ShownImages shown;
+    const std::array<std::vector<uint8_t>, SCREEN_COUNT> images = {panel_with_bars(1), panel_with_bars(2),
+                                                                   panel_with_bars(3)};
+    for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
+    {
+        shown.loaded(screen, packed_image(pack(images.at(screen))));
+    }
+    // The first is replaced by a bigger one, which moves the others down and
+    // puts it after them
+    const auto bigger = panel_with_bars(5);
+    shown.loaded(0, packed_image(pack(bigger)));
+    for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
+    {
+        const auto kept = shown.for_partial(screen);
+        ASSERT_TRUE(kept) << "screen " << screen + 1;
+        bool ok = false;
+        EXPECT_EQ(unpack(*kept, IMAGE_BYTES, ok), screen == 0 ? bigger : images.at(screen)) << "screen " << screen + 1;
+        EXPECT_TRUE(ok);
+    }
 }
