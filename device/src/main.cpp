@@ -203,6 +203,54 @@ static bool any_needs_drawing(const Screens &screens)
     return false;
 }
 
+// Whether a partial refresh of screen `i` is out of the question: a redraw,
+// its fifth update in a row, or what it shows isn't kept
+static bool needs_full(const Screens &screens, std::size_t i)
+{
+    return screens.redraw.at(i) || screens.images.for_partial(i) == nullptr;
+}
+
+namespace
+{
+
+// A round of updates, as it started: what the server wanted then, and whether
+// its updates are partial ones. Full and partial updates aren't mixed in a
+// round, so the panels a change updates flash together: one that needs a
+// full update makes them all full (Michael's choice, 2026-11-30). Each panel
+// keeps its own count of partial updates, and the panels the round doesn't
+// change stay as they are.
+struct Round
+{
+    ScreenEtags wanted;
+    bool partial = false;
+};
+
+} // namespace
+
+static Round start_round(const Screens &screens)
+{
+    Round round{screens.wanted, screens.partial_refresh};
+    for (std::size_t i = 0; i < SCREEN_COUNT; i++)
+    {
+        if (needs_drawing(screens, i) && needs_full(screens, i))
+        {
+            round.partial = false;
+        }
+    }
+    return round;
+}
+
+// Whether the round draws screen `i`. A state message serviced mid-round is a
+// change of its own: the screens it changes wait for the next round, so they
+// update together, all fully or all partially. So does a screen that needs a
+// full update while the round's are partial (a redraw asked for meanwhile, or
+// partial refresh turned off).
+static bool in_round(const Screens &screens, const Round &round, std::size_t i)
+{
+    return needs_drawing(screens, i) && screens.wanted.at(i) == round.wanted.at(i) &&
+           (!round.partial || !needs_full(screens, i));
+}
+
 // After a round of downloads: when to try the failed ones again, and whether
 // downloads keep failing. Only a screen that still wants a new image counts
 // as failing (a state message serviced meanwhile may have made it unwanted,
@@ -265,7 +313,7 @@ namespace
 {
 
 // What a round of updates (update_screens) did
-struct Round
+struct RoundResults
 {
     // The screens whose download failed
     std::array<bool, SCREEN_COUNT> failed{};
@@ -277,17 +325,17 @@ struct Round
 
 } // namespace
 
-// Downloads and draws screen `i`, noting how that went in `round`
-static void update_screen(Screens &screens, std::size_t i, Round &round)
+// Downloads and draws screen `i` in `round`, noting how that went in `results`
+static void update_screen(Screens &screens, const Round &round, std::size_t i, RoundResults &results)
 {
     std::string etag = screens.shown.at(i);
     const bool redraw = screens.redraw.at(i);
-    const auto *old = screens.partial_refresh && !redraw ? screens.images.for_partial(i) : nullptr;
+    const auto *old = round.partial ? screens.images.for_partial(i) : nullptr;
     auto drawn = Drawn::FULL;
     const auto ret = refresh_screen(static_cast<int>(i + 1), *screens.panels.at(i), etag, redraw, old, drawn);
     if (ret == FetchImageResult::ERROR)
     {
-        round.failed.at(i) = true;
+        results.failed.at(i) = true;
         return;
     }
     if (ret == FetchImageResult::NEW_IMAGE && drawn == Drawn::FAILED)
@@ -305,8 +353,8 @@ static void update_screen(Screens &screens, std::size_t i, Round &round)
         screens.shown.at(i).clear();
         screens.wanted.at(i).clear();
         screens.redraw.at(i) = false;
-        round.updated = true;
-        round.answered = true;
+        results.updated = true;
+        results.answered = true;
         return;
     }
     if (ret == FetchImageResult::NEW_IMAGE && screens.partial_refresh)
@@ -317,10 +365,10 @@ static void update_screen(Screens &screens, std::size_t i, Round &round)
     if (etag != screens.shown.at(i))
     {
         screens.shown.at(i) = etag;
-        round.updated = true;
+        results.updated = true;
     }
     screens.redraw.at(i) = false;
-    round.answered = true;
+    results.answered = true;
     // The server's answer is current: a 304 means the state message was older
     // than the image, and an image without a usable ETag mustn't be downloaded
     // again and again
@@ -334,15 +382,16 @@ static void update_screen(Screens &screens, std::size_t i, Round &round)
 static bool update_screens(Board &board)
 {
     auto &screens = board.screens;
-    Round round;
+    const auto round = start_round(screens);
+    RoundResults results;
 
     for (std::size_t i = 0; i < SCREEN_COUNT; i++)
     {
-        if (!needs_drawing(screens, i))
+        if (!in_round(screens, round, i))
         {
             continue;
         }
-        update_screen(screens, i, round);
+        update_screen(screens, round, i, results);
         // A download and a redraw take seconds: keep pinging meanwhile
         service(board);
     }
@@ -350,9 +399,9 @@ static bool update_screens(Board &board)
     // How close TLS came to running out of memory, downloading beside the socket
     tls_log_memory();
 
-    note_failures(screens, round.failed);
+    note_failures(screens, results.failed);
 
-    if (round.updated)
+    if (results.updated)
     {
         printf("One or more screens updated, saving state...\n");
         printf("- Screen 1 Etag: %s\n", screens.shown[0].c_str());
@@ -365,7 +414,7 @@ static bool update_screens(Board &board)
         printf("State saved to flash, %d total writes.\n", new_state.write_count);
     }
 
-    return round.answered;
+    return results.answered;
 }
 
 // Carries out what the connection policy asks for
