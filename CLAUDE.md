@@ -9,6 +9,18 @@ answer byte-for-byte as they did. `hardware/` is the KiCad design
 (no CI). `web/`, `e2e/` and `device/emulator/` are one pnpm workspace,
 rooted at the repository root (see "pnpm workspace" below).
 
+## The panels change only when the lines do
+
+This is the hard requirement: a panel never updates (not even a flashless
+partial refresh, and not for a new feature, a reconnect, an OTA update or a
+flag change) except when someone changes the lines in the admin. During a
+service the boards must sit still. The two exceptions are the nightly full
+redraw, between 3 and 5 AM board time (Waveshare's once-a-day refresh), and
+the first boot on fresh flash, which has nothing on the panels yet. Any change
+that could make a board draw something else needs Michael's say-so first. The
+e2e tests' `expectSettled`, and the emulator tests that run the board for a
+while and count `emu.displays`, check this; keep them doing so.
+
 ## CI
 
 One GitHub Actions workflow, `.github/workflows/ci.yml`, runs every check on
@@ -73,8 +85,9 @@ All checks below must pass; run them locally before committing.
   (CI checks with `--dry-run --Werror`; clang-format is a uv dev dependency)
 - Build: configure with `-DWERROR=ON` and build; needs pico-sdk 2.3.1 and
   arm-none-eabi-gcc 15.2.Rel1 (the VS Code Pico extension installs both under
-  `~/.pico-sdk`), the `lib/pico_fota_bootloader` submodule, `uv sync` (the
-  OTA image encryption uses pycryptodome from the uv env) and
+  `~/.pico-sdk`), the `lib/pico_fota_bootloader` submodule (built only for
+  the emulator's test of moving boards off it), `uv sync` (the OTA image
+  encryption uses pycryptodome from the uv env) and
   `secrets.cmake` (copy `secrets.example.cmake`, as CI does)
 - clang-tidy: `uv run clang-tidy` (a uv dev dependency), config in
   `device/.clang-tidy`, all findings are errors; runs against the build's
@@ -86,6 +99,13 @@ All checks below must pass; run them locally before committing.
   with GoogleTest + RapidCheck under ASan/UBSan:
   `cmake -S test -B build-test -G Ninja -DCOVERAGE=ON && ninja -C build-test && ctest --test-dir build-test`.
   New pure source files go in both `CMakeLists.txt` and `test/CMakeLists.txt`.
+- OTA: an A/B bootloader of this project's own (`src/bootloader_main.cpp`;
+  the boot record logic, `src/boot_control.*`, is host tested with simulated
+  power cuts) runs the firmware in place from slot A or B, so the firmware is
+  linked twice (`ehymnboard` for A, `ehymnboard_b`) and a release is the
+  bundle `ehymnboard_ota_bundle.bin`. The firmware also carries the
+  bootloader, to replace pico_fota_bootloader on boards still on it
+  (`src/bootloader_install.h`). See `device/README.md`
 - Coverage and CRAP: `uv run gcovr --root . --filter 'src/' --object-directory build-test --exclude-throw-branches --cobertura build-test/coverage.xml --fail-under-line 90`
   then `uv run python ../tools/crap.py --coverage build-test/coverage.xml <host-tested src files>`
 - Complexity: `uv run lizard --CCN 15 --length 150 --arguments 7 --warnings_only src test`
@@ -127,11 +147,20 @@ All checks below must pass; run them locally before committing.
   Better Auth instance or promise across requests: a Worker can't await one
   another request made. Every deploy needs `BETTER_AUTH_SECRET` and
   `SETUP_PASSWORD`
+- Feature flags are Cloudflare Flagship's (the `FLAGS` binding, app
+  `hymnboard`; see `web/README.md`, "Feature flags"), evaluated per board in
+  `src/worker/flags.ts`. Locally the store starts empty, so every flag is off
+  until made in it: the Worker tests make flags through its admin API
+  (`test/websocket.test.ts`), and the e2e tests' server makes `partial-refresh`
+  on for every board
 - Don't change the device endpoints' paths, query parameters or response
-  bytes, or the `/ws` messages (`state`, `ping`/`pong`, `shown`, `redraw`, close
-  codes): the firmware hard-codes them. The rasterizer is checked bit for bit
-  against reference screens in `test/fixtures/render/` (`test/render.test.ts`);
-  regenerate them only after a deliberate rendering change, with
+  bytes, or the `/ws` messages (`state` and its `partial` option, `ping`/`pong`,
+  `shown`, `redraw`, close codes): the firmware hard-codes them. `/firmware/image`
+  without `slot` must keep serving slot A's image (a single upload's whole
+  image): boards still on pico_fota_bootloader send no `slot`. The rasterizer
+  is checked bit for bit against reference screens in `test/fixtures/render/`
+  (`test/render.test.ts`); regenerate them only after a deliberate rendering
+  change, with
   `UPDATE_RENDER_FIXTURES=1 pnpm vitest run --silent=false test/render.test.ts`
   in `web/`, and look at the screens it wrote before committing them
 
@@ -141,8 +170,9 @@ Full-stack tests: the firmware in the emulator talks to a running server's
 real HTTP while Playwright drives its admin page (only through the page; no
 server internals). Unless `E2E_BASE_URL` names a server, they build `web/`
 and run it themselves under `wrangler dev` (Playwright's `webServer` in
-`playwright.config.ts`), locally and in CI alike. Same TypeScript conventions
-as the emulator.
+`playwright.config.ts`), locally and in CI alike, with Flagship's
+`partial-refresh` flag on in `wrangler dev`'s local flag store, so the panels
+update partially as in production. Same TypeScript conventions as the emulator.
 
 - Needs the firmware build. The tests import the emulator's source by
   relative path and run `web/`'s scripts; `ehymnboard-emulator` and
@@ -157,9 +187,11 @@ as the emulator.
   ID), or `/ws` refuses the board
 - `pnpm run typecheck`, `pnpm run lint`
 - The selectors are what a person sees, so a rewritten admin page passes
-  unchanged if it keeps the six text boxes, Apply/Clear buttons,
-  "<board> (last seen …" line and the SVG board picture with one `<image>`
-  per screen. A test that must change for a rewrite flags a behaviour change
+  unchanged if it keeps the six text boxes, Apply/Clear buttons, the SVG
+  board picture with one `<image>` per screen, and the "Hymn Boards" link to
+  a table with a row per board under the headings Status, Last seen, Booted
+  and Firmware, above a "Latest firmware …" line. A test that must change
+  for a rewrite flags a behaviour change
 
 ### .github/workflows/
 

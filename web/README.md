@@ -12,7 +12,7 @@ Cloudflare as the Worker `hymnboard`, at `hymnboard.sonrise.io` (see
 | Path          | What it is                                                                                                   |
 | ------------- | ------------------------------------------------------------------------------------------------------------ |
 | `src/worker/` | Hono routes (`index.ts`), the `HymnBoard` Durable Object, device names and healthchecks.io pings             |
-| `src/client/` | The React admin: line editor, live board preview, device status                                              |
+| `src/client/` | The React admin: line editor, live board preview, the Hymn Boards status page                                |
 | `src/shared/` | Code both sides run: screen geometry, API types, and the 1-bit text rasterizer (opentype.js + scanline fill) |
 | `test/`       | Rasterizer tests against reference screens (`fixtures/render/`) and endpoint tests in the Workers runtime    |
 
@@ -21,7 +21,10 @@ The device endpoints answer byte for byte as the old Flask server's did
 81,600-byte buffer with a bare SHA-1 `ETag` (or 304 for a matching `?etag=`,
 unless `&redraw=1`, which newer boards add when redrawing; see below),
 plus `/device_booted`, `/ok` and the OTA endpoints `/firmware/latest` and
-`/firmware/image`.
+`/firmware/image`. A release is uploaded as a bundle of two images, one for
+each slot of the boards' A/B bootloader, and `/firmware/image?slot=b` (or
+`a`) serves one of them; without `slot` it serves slot A's, as boards on
+pico_fota_bootloader expect (see `src/worker/firmware.ts`).
 
 Boards also keep a WebSocket open at `GET /ws` (the messages are in
 [device/README.md](../device/README.md#talking-to-the-server)), so the
@@ -51,8 +54,8 @@ first: the admin's next look at the boards, a board connecting or sending
 boards reconnect. A socket opening and closing is logged to the board's check
 too (pings need `HEALTHCHECKS=on`, which the production
 Worker and the Worker tests (with `fetch` mocked) set, and previews,
-`pnpm dev` and the e2e tests' server don't), and the admin shows each board as
-Live or Offline.
+`pnpm dev` and the e2e tests' server don't), and the admin's Hymn Boards page
+(`#boards`) shows each board as Live or Offline.
 
 ## Development
 
@@ -185,6 +188,34 @@ need both secrets, set once in the Previews base config
 (`pnpm exec wrangler preview base-config secret put BETTER_AUTH_SECRET`, and
 the same for `SETUP_PASSWORD`); new previews start with them. Create the
 previews' first account on any preview with the setup password.
+
+### Feature flags (Flagship)
+
+Feature flags come from [Cloudflare Flagship](https://developers.cloudflare.com/flagship/),
+the binding `FLAGS` in `wrangler.jsonc` (production and previews share the app
+**hymnboard**, in Compute > Flagship), read in `src/worker/flags.ts`. A flag is
+evaluated with the board's `deviceId` (also the `targetingKey`, for
+percentage rollouts) and its name as `board`, so a rule can turn it on for one
+board, a few, or a share of them. A flag that isn't in the app is off; while
+Flagship can't evaluate one, a connected board keeps what it was last told, and
+a board connecting gets it off. Locally
+(`pnpm dev`, the tests and the e2e tests' server) the binding is Wrangler's
+own store, which starts empty, so every flag is off until one is made there:
+the Worker tests put flags in it through its admin API, and the e2e tests'
+server makes `partial-refresh` on for every board (see `e2e/README.md`).
+
+| Flag              | What it does                                                                                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `partial-refresh` | Sends the board's `state` with `partial`, so it updates its panels with a partial refresh (see `device/README.md`). The admin shows a "Partial refresh" badge |
+
+The Durable Object evaluates the flag whenever it sends a board `state`
+(when lines or firmware change, or the board connects), and only then: a
+board's panels only change after a `state`, so turning the flag on or off (or
+editing a rule) in the dashboard reaches a board before its next update, with
+no deploy. A change takes about a minute to reach Flagship's edge. To roll
+back, turn the flag off (or take the board out of the rule); the board's next
+update is a full refresh. The admin's badge shows what the board was last
+told, so it changes with the next `state` too.
 
 ### Boards on TLS
 

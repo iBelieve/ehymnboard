@@ -44,16 +44,11 @@ let sharedTls: TlsServer | undefined;
 const STREAM_SLICE_MS = 50;
 
 /**
- * pico_fota_bootloader's UF2 from the same build: an OTA build's firmware
- * can't boot without it.
+ * The A/B bootloader's UF2 from the same build: the firmware, linked to run
+ * from one of its slots, can't boot without it.
  */
 function bootloaderFor(uf2: string) {
-  const bootloader = path.join(
-    path.dirname(uf2),
-    "lib",
-    "pico_fota_bootloader",
-    "pico_fota_bootloader.uf2",
-  );
+  const bootloader = path.join(path.dirname(uf2), "ehymnboard_bootloader.uf2");
   return fs.existsSync(bootloader) ? fs.readFileSync(bootloader) : undefined;
 }
 
@@ -67,10 +62,13 @@ export function testImage(screen: number, version: number) {
   return new Uint8Array(IMAGE_BYTES).fill((screen * 16 + version) & 0xff);
 }
 
-/** A firmware update the server offers: its version and encrypted OTA image. */
+/**
+ * A firmware update the server offers: its version and an encrypted OTA image
+ * for each slot, [A, B].
+ */
 export interface FirmwareUpdate {
   version: string;
-  image: Uint8Array;
+  images: readonly [Uint8Array, Uint8Array];
 }
 
 /** Close code for a socket that another one from the same board replaced. */
@@ -99,9 +97,23 @@ export class MockServer {
   answerPings = true;
   /** Send the state when a socket opens (off: a socket that never goes live). */
   sendStateOnOpen = true;
+  /** Let the boards update their panels partially (the state's "partial" option). */
+  partialRefresh = false;
 
   setImage(screen: number, version: number) {
     this.images.set(screen, { etag: `v${version}-${screen}`, body: testImage(screen, version) });
+    this.pushState();
+  }
+
+  /** Sets an image of its own for a screen, and tells the boards at once. */
+  setImageBody(screen: number, etag: string, body: Uint8Array) {
+    this.images.set(screen, { etag, body });
+    this.pushState();
+  }
+
+  /** Turns partial refresh on or off and tells the boards at once. */
+  setPartialRefresh(on: boolean) {
+    this.partialRefresh = on;
     this.pushState();
   }
 
@@ -114,7 +126,8 @@ export class MockServer {
   /** The state message the server sends a board. */
   stateMessage() {
     const etags = [1, 2, 3].map((s) => this.images.get(s)?.etag ?? "-");
-    return `state 1 ${etags.join(" ")} ${this.firmware?.version ?? "-"}`;
+    const options = this.partialRefresh ? " partial" : "";
+    return `state 1 ${etags.join(" ")} ${this.firmware?.version ?? "-"}${options}`;
   }
 
   /** The open sockets. */
@@ -208,7 +221,9 @@ export class MockServer {
       return {
         status: 200,
         headers: { "Content-Type": "application/octet-stream" },
-        body: firmware.image,
+        // As the real server: slot A's for a board that doesn't say (one on
+        // pico_fota_bootloader, which only runs slot A)
+        body: firmware.images[req.query.slot === "b" ? 1 : 0],
       };
     }
     return { status: 404 };
@@ -239,7 +254,7 @@ export interface EmulatorOptions {
    */
   tlsCert?: TestCert;
   /**
-   * pico_fota_bootloader's UF2, flashed first. Defaults to the one in the
+   * A bootloader's UF2, flashed first. Defaults to the A/B bootloader in the
    * firmware's build directory, if there is one.
    */
   bootloader?: string;

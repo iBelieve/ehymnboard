@@ -1,0 +1,322 @@
+/*
+ * eHymnBoard device emulator
+ * Copyright (C) 2026  Michael Spencer <sonrisesoftware@gmail.com>
+
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+// Partial refresh: with the state's "partial" option, the board updates a
+// panel with display mode 2 from the image it keeps of what the panel shows.
+// The panel model changes only the pixels where the new image differs from
+// the old one given, so a wrong old image shows up as a wrong frame.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { RAM_BYTES, ROW_BYTES } from "../src/epaper.ts";
+import type { Emulator } from "../src/emulator.ts";
+import { OtaBuild } from "../src/ota-image.ts";
+import {
+  assertHeapHeadroom,
+  assertNoPanelFaults,
+  boot,
+  FIRMWARE,
+  waitForFirstImages,
+} from "./helpers.ts";
+
+const FULL = 0xf7;
+const PARTIAL = 0xcf;
+
+/** A white screen with black blocks, like large digits, placed by `n`. */
+function hymn(n: number) {
+  const image = new Uint8Array(RAM_BYTES).fill(0xff);
+  for (let row = 200 + n * 3; row < 400; row++) {
+    for (let col = 10 + n * 4; col < 50 + n * 4; col++) {
+      // A gap down the middle of every other block, mid-byte
+      image[row * ROW_BYTES + col] = n % 2 && col === 30 + n * 4 ? 0xf0 : 0x00;
+    }
+  }
+  return image;
+}
+
+/**
+ * A busy screen: 80 rows of 38 short black strokes, about 6 KB packed, so
+ * three of them nearly fill the board's budget.
+ */
+function busy(n: number) {
+  const image = new Uint8Array(RAM_BYTES).fill(0xff);
+  for (let line = 0; line < 80; line++) {
+    const row = 100 + line * 6;
+    for (let stroke = 0; stroke < 38; stroke++) {
+      image[row * ROW_BYTES + 2 + stroke * 2 + ((n + line) % 2)] = 0x00;
+    }
+  }
+  return image;
+}
+
+let version = 0;
+
+/** Waits for the board to tell the server it shows `etag`, after a round of updates. */
+function waitForShown(emu: Emulator, etag: string) {
+  emu.waitFor(
+    `shown ${etag}`,
+    () =>
+      emu.server.sockets
+        .at(-1)
+        ?.received.some((m) => m.startsWith("shown ") && m.split(" ").includes(etag)) ?? false,
+    60_000,
+  );
+}
+
+/**
+ * Gives `screen` a new image and returns how the board drew it, once that
+ * round of updates is over (so the next change is a round of its own).
+ */
+function change(emu: Emulator, screen: number, draw = hymn) {
+  const image = draw(++version);
+  const before = emu.displays.length;
+  const etag = `h${version}-${screen}`;
+  emu.server.setImageBody(screen, etag, image);
+  emu.waitFor(`screen ${screen} drawn`, () => emu.displays.length > before, 60_000);
+  waitForShown(emu, etag);
+  const display = emu.displays.at(-1);
+  assert.ok(display);
+  assert.equal(display.screen, screen);
+  assert.deepEqual(display.frame, image, `screen ${screen} shows the new image`);
+  return display.updateControl;
+}
+
+/** Boots with partial refresh on, and waits until the first images are on. */
+function bootPartial() {
+  const emu = boot();
+  emu.server.partialRefresh = true;
+  // Images like the server's, which pack small (the emulator's own test
+  // images are patterns that don't fit the budget)
+  for (const screen of [1, 2, 3]) {
+    emu.server.images.set(screen, { etag: `h0-${screen}`, body: hymn(0) });
+  }
+  const at = waitForFirstImages(emu);
+  emu.waitFor(
+    "the shown message",
+    () => emu.server.sockets[0]?.received.some((m) => m.startsWith("shown h0-1")) ?? false,
+    60_000,
+  );
+  return { emu, at };
+}
+
+test("updates partially once it knows what a panel shows, fully every 5th time and on a redraw, which starts the count again", () => {
+  const { emu } = bootPartial();
+  // Nothing is known about the panels after a boot
+  assert.deepEqual(
+    emu.displays.map((d) => d.updateControl),
+    [FULL, FULL, FULL],
+  );
+  assert.match(
+    emu.serial,
+    /Screen 3's image kept for partial refresh \(\d+ bytes packed, \d+ in all\)/,
+  );
+
+  // Four partial updates, then a full one, then partial again
+  const updates = Array.from({ length: 6 }, () => change(emu, 2));
+  assert.deepEqual(updates, [PARTIAL, PARTIAL, PARTIAL, PARTIAL, FULL, PARTIAL]);
+  // The other screens weren't touched, and the old image went to the RED RAM
+  const panel = emu.board.panels[1];
+  assert.ok(panel.transcript.includes("0x26 <81600 bytes>"));
+  assert.ok(panel.transcript.includes("0x22 cf"));
+  assertNoPanelFaults(emu);
+
+  // A redraw is a full update of each screen, after which partial works again
+  const before = emu.displays.length;
+  emu.server.sockets.at(-1)?.sendText("redraw");
+  emu.waitFor("the redraw", () => emu.displays.length === before + 3, 60_000);
+  assert.deepEqual(
+    emu.displays.slice(before).map((d) => d.updateControl),
+    [FULL, FULL, FULL],
+  );
+  // It starts the count again: screen 2 had one partial update before it,
+  // and now has four more before its next full one
+  assert.deepEqual(
+    Array.from({ length: 5 }, () => change(emu, 2)),
+    [PARTIAL, PARTIAL, PARTIAL, PARTIAL, FULL],
+  );
+  assertNoPanelFaults(emu);
+});
+
+test("doesn't mix full and partial updates in a round, though each panel has its own count", () => {
+  const { emu } = bootPartial();
+  // Screen 1's next update is its fifth, and screen 2 has its own count
+  assert.deepEqual(
+    [1, 1, 1, 1, 2].map((screen) => change(emu, screen)),
+    [PARTIAL, PARTIAL, PARTIAL, PARTIAL, PARTIAL],
+  );
+  // A change to screens 1 and 2, in one state message: screen 1 needs a full
+  // update, so screen 2 gets one too, and screen 3, which the change doesn't
+  // touch, isn't drawn
+  const before = emu.displays.length;
+  const images = [1, 2].map((screen) => {
+    const image = hymn(++version);
+    emu.server.images.set(screen, { etag: `h${version}-${screen}`, body: image });
+    return image;
+  });
+  emu.server.pushState();
+  emu.waitFor("both drawn", () => emu.displays.length === before + 2, 60_000);
+  waitForShown(emu, `h${version}-2`);
+  const round = emu.displays.slice(before);
+  assert.deepEqual(
+    round.map((d) => [d.screen, d.updateControl]),
+    [
+      [1, FULL],
+      [2, FULL],
+    ],
+  );
+  round.forEach((d, i) => assert.deepEqual(d.frame, images[i], `screen ${d.screen}`));
+  // Both counts start again, and screen 3's was never touched
+  assert.deepEqual(
+    [3, 2, 1].map((screen) => change(emu, screen)),
+    [PARTIAL, PARTIAL, PARTIAL],
+  );
+  assert.equal(emu.displays.length, before + 5);
+  assertNoPanelFaults(emu);
+});
+
+/**
+ * Boots, gives screen 2 four partial updates, so its next is its fifth, then
+ * changes screen 1 and waits until the board is downloading it, mid-round.
+ */
+function onScreen1() {
+  const { emu } = bootPartial();
+  assert.deepEqual(
+    Array.from({ length: 4 }, () => change(emu, 2)),
+    [PARTIAL, PARTIAL, PARTIAL, PARTIAL],
+  );
+  const before = emu.displays.length;
+  const requests = emu.net.requests.length;
+  const first = `h${++version}-1`;
+  emu.server.setImageBody(1, first, hymn(version));
+  emu.waitFor(
+    "screen 1's download",
+    () => emu.net.requests.slice(requests).some((r) => r.path.startsWith("/images/1")),
+    60_000,
+  );
+  return { emu, before, first };
+}
+
+test("leaves a full update asked for mid-round to the next round, rather than mix it with partial ones", () => {
+  // Screen 1 changes, and while the board is on it, so does screen 2, whose
+  // next update is its fifth
+  const { emu, before, first } = onScreen1();
+  const second = `h${++version}-2`;
+  emu.server.setImageBody(2, second, hymn(version));
+  emu.waitFor("both drawn", () => emu.displays.length === before + 2, 60_000);
+  waitForShown(emu, second);
+  assert.deepEqual(
+    emu.displays.slice(before).map((d) => [d.screen, d.updateControl]),
+    [
+      [1, PARTIAL],
+      [2, FULL],
+    ],
+  );
+  // In two rounds: the board said screen 1 was shown before it drew screen 2
+  const shown = emu.server.sockets.at(-1)?.received.filter((m) => m.startsWith("shown ")) ?? [];
+  assert.ok(shown.some((m) => m.split(" ").includes(first) && !m.split(" ").includes(second)));
+  assertNoPanelFaults(emu);
+});
+
+test("updates a change that arrives mid-round in a round of its own, all fully if one panel needs it", () => {
+  // Screen 1 changes, and while the board is on it, one change of screens 2
+  // and 3: screen 2's next update is its fifth, so screen 3 flashes with it
+  const { emu, before } = onScreen1();
+  for (const screen of [2, 3]) {
+    emu.server.images.set(screen, { etag: `h${++version}-${screen}`, body: hymn(version) });
+  }
+  emu.server.pushState();
+  emu.waitFor("all three drawn", () => emu.displays.length === before + 3, 60_000);
+  waitForShown(emu, `h${version}-3`);
+  assert.deepEqual(
+    emu.displays.slice(before).map((d) => [d.screen, d.updateControl]),
+    [
+      [1, PARTIAL],
+      [2, FULL],
+      [3, FULL],
+    ],
+  );
+  assertNoPanelFaults(emu);
+});
+
+test("is off unless the server turns it on, and a reboot starts with full updates", () => {
+  const { emu, at } = bootPartial();
+  assert.equal(change(emu, 1), PARTIAL);
+
+  // Turned off: every update is full, and the images are let go. Turning it
+  // off or on redraws nothing: the panels only change when the lines do
+  let drawn = emu.displays.length;
+  emu.server.setPartialRefresh(false);
+  emu.waitForSerial("Partial refresh turned off", 5_000, at);
+  emu.run(60_000);
+  assert.equal(emu.displays.length, drawn, "nothing redrawn when it turns off");
+  assert.equal(change(emu, 1), FULL);
+  assert.equal(change(emu, 1), FULL);
+
+  // Turned back on: the first update is full, as the panel's image wasn't kept
+  drawn = emu.displays.length;
+  const off = emu.serial.length;
+  emu.server.setPartialRefresh(true);
+  emu.waitForSerial("Partial refresh turned on", 5_000, off);
+  emu.run(60_000);
+  assert.equal(emu.displays.length, drawn, "nothing redrawn when it turns on");
+  assert.equal(change(emu, 1), FULL);
+  assert.equal(change(emu, 1), PARTIAL);
+
+  // After a reboot nothing is known about the panels
+  const cycled = emu.serial.length;
+  emu.powerCycle();
+  emu.waitForSerial("Partial refresh turned on", 60_000, cycled);
+  assert.equal(change(emu, 1), FULL);
+  assert.equal(change(emu, 1), PARTIAL);
+  assertNoPanelFaults(emu);
+});
+
+/** Boots with partial refresh on, and busy images held for all three panels. */
+function bootHoldingBusyImages() {
+  const { emu } = bootPartial();
+  // Each panel's image is kept in turn, so all three are held by the end
+  for (let round = 0; round < 3; round++) {
+    for (const screen of [1, 2, 3]) change(emu, screen, busy);
+  }
+  return emu;
+}
+
+test("keeps enough heap for TLS with busy screens near the budget", () => {
+  const emu = bootHoldingBusyImages();
+  const kept = [
+    ...emu.serial.matchAll(/kept for partial refresh \(\d+ bytes packed, (\d+) in all\)/g),
+  ];
+  const most = Math.max(...kept.map(([, all]) => Number(all)));
+  assert.ok(most > 17 * 1024, `the images came near the budget (${most} bytes)`);
+  // A busy update after all three are kept is still partial
+  assert.equal(change(emu, 2, busy), PARTIAL);
+  assertHeapHeadroom(emu);
+  assertNoPanelFaults(emu);
+});
+
+test("keeps enough heap for an OTA update with busy screens near the budget", () => {
+  const emu = bootHoldingBusyImages();
+  // The update's check and download run over TLS with all three images held
+  const build = new OtaBuild(FIRMWARE);
+  const next = build.nextVersion("ota2");
+  const at = emu.serial.length;
+  emu.server.setFirmware({ version: next, images: build.imagesFor(next) });
+  emu.waitForSerial("OTA: downloaded and verified", 600_000, at);
+  emu.waitForSerial("TLS: heap", 1_000, at);
+  assertHeapHeadroom(emu);
+  emu.waitForSerial(`Firmware version: ${next}`, 120_000, at);
+});

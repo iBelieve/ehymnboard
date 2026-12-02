@@ -12,10 +12,10 @@ run locally by `wrangler dev` (the Workers runtime under Miniflare, as in
 production), so they need nothing running first. CI (the `e2e` job in
 `.github/workflows/ci.yml`) runs them the same way.
 
-| Test file       | Covers                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hymns.spec.ts` | Lines typed on the admin page are pushed to the board within a second and reach the right screen and band, each change is downloaded and drawn once and only for the screens it touches, no downloads in between (no polling), the admin's board picture matches the panels pixel for pixel, Clear, a power cut keeps the ETags, and a board cut off from the server catches up when it's back (Live and Offline on the admin page) |
-| `ota.spec.ts`   | A release published with `POST /firmware` is pushed to the board, downloaded, installed through the bootloader, committed and reported on the admin page, with the screens kept                                                                                                                                                                                                                                                     |
+| Test file       | Covers                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hymns.spec.ts` | Lines typed on the admin page are pushed to the board within a second and reach the right screen and band, each change is downloaded and drawn once and only for the screens it touches, no downloads in between (no polling), the admin's board picture matches the panels pixel for pixel, Clear, a power cut keeps the ETags, and a board cut off from the server catches up when it's back (Live and Offline on the Hymn Boards page) |
+| `ota.spec.ts`   | A release published with `POST /firmware` is pushed to the board, downloaded into the A/B bootloader's other slot, committed and reported on the Hymn Boards page, with the screens kept                                                                                                                                                                                                                                                  |
 
 ## How it fits together
 
@@ -35,8 +35,10 @@ flash. The board's serial output, its requests and a PNG of every frame its
 panels showed are attached to the report.
 
 The selectors stick to what a person sees on the admin page: six text boxes
-in order, Apply and Clear buttons, a line per board ("… (last seen …") and an
-SVG picture of the board with one `<image>` per screen. A new admin page
+in order, Apply and Clear buttons, an SVG picture of the board with one
+`<image>` per screen, and a "Hymn Boards" link to a page with a table row
+per board (found by the board's ID, its columns by their headings: Status,
+Last seen, Booted, Firmware) and a "Latest firmware …" line. A new admin page
 that keeps those passes unchanged.
 
 Before the tests, `signIn.setup.ts` signs in on the page (Email, Password,
@@ -60,9 +62,12 @@ pnpm test
 
 `pnpm test` builds `web/`, starts it with `wrangler dev` on port 8790 with
 empty data, `SETUP_PASSWORD` `e2e-setup` (and a test-only
-`BETTER_AUTH_SECRET`), `HEALTHCHECKS` off and the
-emulated board allowed (`EXTRA_DEVICE_IDS=0000000000000000`), runs the
-tests and stops it. The server's state is kept in
+`BETTER_AUTH_SECRET`), `HEALTHCHECKS` off, the
+emulated board allowed (`EXTRA_DEVICE_IDS=0000000000000000`) and the
+Flagship flag `partial-refresh` on for every board (made in `wrangler dev`'s
+local flag store, so no Cloudflare sign-in is needed), runs the
+tests and stops it. The board's panels then update partially, as they will
+in production, and the tests check which updates were partial. The server's state is kept in
 `web/.wrangler/e2e-state` until the next run. In CI its log is printed with
 the tests' (prefixed `[WebServer]`).
 
@@ -78,19 +83,21 @@ them at a server in use. Each test publishes the build under test as the server'
 before its board boots and again when it ends, so a release left on the
 server can't update a board by surprise.
 
-| Variable                    | Default                                                 |
-| --------------------------- | ------------------------------------------------------- |
-| `E2E_BASE_URL`              | none: the tests start `web/` on `http://127.0.0.1:8790` |
-| `E2E_EMAIL`, `E2E_PASSWORD` | `e2e@example.com`, `e2e-password`                       |
-| `E2E_SETUP_PASSWORD`        | `e2e-setup` for their own server; none otherwise        |
-| `FIRMWARE_UF2`              | `../device/build/ehymnboard.uf2`                        |
-| `E2E_CHROMIUM_EXECUTABLE`   | Playwright's own Chromium                               |
-| `EMULATOR_VERBOSE=1`        | prints the firmware's serial output                     |
+| Variable                    | Default                                                                  |
+| --------------------------- | ------------------------------------------------------------------------ |
+| `E2E_BASE_URL`              | none: the tests start `web/` on `http://127.0.0.1:8790`                  |
+| `E2E_EMAIL`, `E2E_PASSWORD` | `e2e@example.com`, `e2e-password`                                        |
+| `E2E_SETUP_PASSWORD`        | `e2e-setup` for their own server; none otherwise                         |
+| `FIRMWARE_UF2`              | `../device/build/ehymnboard.uf2`                                         |
+| `E2E_PARTIAL_REFRESH`       | `on` for their own server; `off` otherwise (what the server's flag says) |
+| `E2E_CHROMIUM_EXECUTABLE`   | Playwright's own Chromium                                                |
+| `EMULATOR_VERBOSE=1`        | prints the firmware's serial output                                      |
 
-`FIRMWARE_UF2` must sit in its build directory, which also holds the
-bootloader, `firmware_version.txt` and the encrypted OTA image. The OTA test
-relabels that image as a new release with the emulator's `OtaBuild`, so the
-build's key must match `device/secrets.cmake` (or the example key).
+`FIRMWARE_UF2` must sit in its build directory, which also holds the A/B
+bootloader, `firmware_version.txt`, both slots' encrypted OTA images and the
+bundle the server gets. The OTA test relabels those images as a new release
+with the emulator's `OtaBuild`, so the build's key must match
+`device/secrets.cmake` (or the example key).
 
 Checks, all run in CI (`.github/workflows/ci.yml`):
 

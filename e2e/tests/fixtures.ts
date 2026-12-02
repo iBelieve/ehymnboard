@@ -40,45 +40,59 @@ export const FIRMWARE =
 
 export const LINE_COUNT = 6;
 
+/**
+ * Whether the server turns on partial refresh for the board (Flagship's
+ * partial-refresh flag): on for the tests' own server, which makes the flag
+ * in its local store, and off for another unless E2E_PARTIAL_REFRESH=on.
+ */
+export const PARTIAL_REFRESH =
+  (process.env.E2E_PARTIAL_REFRESH ?? (process.env.E2E_BASE_URL === undefined ? "on" : "off")) ===
+  "on";
+
+/** The panel's update control for a partial update (0xf7 is a full one). */
+const PARTIAL_UPDATE = 0xcf;
+
 /** A server on this machine, rather than far away (a Cloudflare preview). */
 function isLocal(origin: string) {
   return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(origin).hostname);
 }
 
-/** Publishes a firmware release the way a release is published (`POST /firmware`). */
+/**
+ * Publishes a firmware release the way a release is published (`POST
+ * /firmware`): its OTA bundle, both slots' images.
+ */
 export async function publishRelease(
   request: APIRequestContext,
   version: string,
-  image: Uint8Array,
+  bundle: Uint8Array,
 ) {
   const response = await request.post("/firmware", {
     multipart: {
       version,
       image: {
-        name: "ehymnboard_fota_image_encrypted.bin",
+        name: "ehymnboard_ota_bundle.bin",
         mimeType: "application/octet-stream",
-        buffer: Buffer.from(image),
+        buffer: Buffer.from(bundle),
       },
     },
   });
   expect(response.status(), await response.text()).toBe(201);
 }
 
-/** The version and encrypted OTA image of the firmware under test, from its build directory. */
+/** The version and OTA bundle of the firmware under test, from its build directory. */
 function buildRelease() {
   const dir = path.dirname(FIRMWARE);
   return {
     version: fs.readFileSync(path.join(dir, "firmware_version.txt"), "utf8").trim(),
-    image: fs.readFileSync(
-      path.join(dir, `${path.basename(FIRMWARE, ".uf2")}_fota_image_encrypted.bin`),
-    ),
+    bundle: fs.readFileSync(path.join(dir, `${path.basename(FIRMWARE, ".uf2")}_ota_bundle.bin`)),
   };
 }
 
 /**
  * The admin page, found by what a person sees on it: six text boxes in
- * order, Apply and Clear buttons, a line per board and a picture of the
- * board. Nothing depends on how the page is built.
+ * order, Apply and Clear buttons, a picture of the board, and a "Hymn
+ * Boards" link to a table row per board. Nothing depends on how the page is
+ * built.
  */
 export class AdminPage {
   readonly page: Page;
@@ -122,10 +136,27 @@ export class AdminPage {
     }
   }
 
-  /** The admin's line for a board, after a fresh load. */
-  async boardStatus(id: string) {
+  /** The Hymn Boards page, after a fresh load, reached from the board's menu. */
+  async openBoards() {
     await this.open();
-    return this.page.getByText(new RegExp(`${id} \\(last seen`));
+    await this.page.getByRole("link", { name: "Hymn Boards" }).click();
+    await expect(this.page.getByRole("heading", { name: "Hymn Boards" })).toBeVisible();
+  }
+
+  /** A board's row on the Hymn Boards page, after a fresh load. */
+  async #boardRow(id: string) {
+    await this.openBoards();
+    return this.page.getByRole("row").filter({ hasText: id });
+  }
+
+  /** One column of a board's row on the Hymn Boards page, by its heading. */
+  async boardField(id: string, column: "Status" | "Last seen" | "Booted" | "Firmware") {
+    const row = await this.#boardRow(id);
+    await expect(row).toBeVisible();
+    const headings = await this.page.getByRole("columnheader").allTextContents();
+    expect(headings).toContain(column);
+    // In page order, counting a row header (the board's name, say) as a column too
+    return row.getByRole("rowheader").or(row.getByRole("cell")).nth(headings.indexOf(column));
   }
 
   /**
@@ -198,7 +229,8 @@ export class AdminPage {
 /** What the board fetched and redrew over a stretch of time. */
 export interface Loop {
   images: { screen: number; status: number | undefined }[];
-  displays: { screen: number; frame: Uint8Array }[];
+  /** `partial` if the panel updated only the pixels that changed, without flashing. */
+  displays: { screen: number; frame: Uint8Array; partial: boolean }[];
 }
 
 /**
@@ -262,9 +294,11 @@ export class Board {
         const screen = /^\/images\/(\d)$/.exec(r.path)?.[1];
         return screen ? [{ screen: Number(screen), status: r.status }] : [];
       }),
-      displays: this.emu.displays
-        .slice(this.#displays)
-        .map(({ screen, frame }) => ({ screen, frame })),
+      displays: this.emu.displays.slice(this.#displays).map(({ screen, frame, updateControl }) => ({
+        screen,
+        frame,
+        partial: updateControl === PARTIAL_UPDATE,
+      })),
     };
     this.#requests = this.emu.net.requests.length;
     this.#displays = this.emu.displays.length;
@@ -354,7 +388,7 @@ export const test = base.extend<{ admin: AdminPage; backend: string; board: Boar
   },
   board: async ({ backend, request }, use, testInfo) => {
     const release = buildRelease();
-    await publishRelease(request, release.version, release.image);
+    await publishRelease(request, release.version, release.bundle);
     const board = new Board(backend);
     await use(board);
     // Gone, as a board that lost power is: the next test's board is new
@@ -362,7 +396,7 @@ export const test = base.extend<{ admin: AdminPage; backend: string; board: Boar
     await board.attachTo(testInfo);
     // Leave the server offering the build under test, not a release a test
     // published, for whatever checks in next.
-    await publishRelease(request, release.version, release.image);
+    await publishRelease(request, release.version, release.bundle);
   },
 });
 
