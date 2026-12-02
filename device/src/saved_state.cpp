@@ -63,16 +63,6 @@ SavedState::SavedState(const SavedState *prev_state, const std::string &etag1, c
     copy_string(ota_rejected_version, prev_state->rejected_version());
 }
 
-SavedState SavedState::with_ota(const std::string &attempted_version, const std::string &rejected_version) const
-{
-    SavedState next(this, read_string(etag1), read_string(etag2), read_string(etag3));
-
-    copy_string(next.ota_attempted_version, attempted_version);
-    copy_string(next.ota_rejected_version, rejected_version);
-
-    return next;
-}
-
 SavedState SavedState::reset() const
 {
     SavedState next;
