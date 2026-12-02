@@ -20,7 +20,6 @@
 
 #include <stdio.h>
 
-#include <cstring>
 #include <string>
 
 #include "boot_control.h"
@@ -36,18 +35,23 @@
 static constexpr uint32_t CONFIG_OFFSET = boot::SLOT_OFFSETS[1] + boot::SLOT_SIZE;
 static_assert(CONFIG_OFFSET == PICO_FLASH_SIZE_BYTES - 2 * FLASH_SECTOR_SIZE,
               "the config sector is the one before SavedState's");
-static_assert(device_config::RECORD_BYTES % FLASH_PAGE_SIZE == 0, "the record is whole flash pages");
+static_assert(device_config::SECTOR_BYTES == FLASH_SECTOR_SIZE, "the records fill one sector");
+static_assert(device_config::RECORD_BYTES % FLASH_PAGE_SIZE == 0, "a record is whole flash pages");
 
 static device_config::Config config;
 static std::string host_this_boot;
 
-void config_load()
+static const uint8_t *stored_sector()
 {
     // NOLINTNEXTLINE(performance-no-int-to-ptr): memory-mapped flash address
-    const auto *stored = reinterpret_cast<const uint8_t *>(XIP_BASE + CONFIG_OFFSET);
-    if (auto loaded = device_config::decode(stored))
+    return reinterpret_cast<const uint8_t *>(XIP_BASE + CONFIG_OFFSET);
+}
+
+void config_load()
+{
+    if (auto found = device_config::newest(stored_sector()))
     {
-        config = *loaded;
+        config = found->config;
         printf("Config: %u network(s), server %s, %s\n", static_cast<unsigned>(config.networks.size()),
                config.host.empty() ? "default" : config.host.c_str(), config.secret ? "has a secret" : "no secret");
     }
@@ -65,14 +69,17 @@ const device_config::Config &board_config()
 
 bool config_save(const device_config::Config &new_config)
 {
-    const auto record = device_config::encode(new_config);
-    const bool written = flash_write_safely([&record]() {
-        flash_range_erase(CONFIG_OFFSET, FLASH_SECTOR_SIZE);
-        flash_range_program(CONFIG_OFFSET, record.data(), record.size());
+    const auto write = device_config::plan_save(stored_sector(), new_config);
+    const uint32_t offset = CONFIG_OFFSET + write.slot * device_config::RECORD_BYTES;
+    const bool written = flash_write_safely([&write, offset]() {
+        if (write.erase_first)
+        {
+            flash_range_erase(CONFIG_OFFSET, FLASH_SECTOR_SIZE);
+        }
+        flash_range_program(offset, write.record.data(), write.record.size());
     });
-    // NOLINTNEXTLINE(performance-no-int-to-ptr): memory-mapped flash address
-    const auto *stored = reinterpret_cast<const uint8_t *>(XIP_BASE + CONFIG_OFFSET);
-    if (!written || std::memcmp(stored, record.data(), record.size()) != 0)
+    const auto saved = device_config::newest(stored_sector());
+    if (!written || !saved || saved->config != new_config)
     {
         printf("Config: couldn't write flash\n");
         return false;

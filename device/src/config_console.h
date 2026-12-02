@@ -24,16 +24,19 @@
 //
 //   wifi add "<ssid>" "<passphrase>"   adds a network, or changes its passphrase
 //   wifi remove "<ssid>"               removes one (never the last)
-//   server <host>                      the server; `server` alone for the default
+//   server <host>                      the server, from the next boot
+//   server default                     the build's server, from the next boot
 //   secret <64 hex digits>             the board's secret
 //   show                               the board and its config, as JSON
 //   reboot
 //
 // A value with spaces or quotes goes in double quotes, with \" and \\ for a
-// quote and a backslash. Each command gets one line back, starting with "#ok"
-// or "#err" so it stands out from the board's log in the same stream; `show`
-// never gives back a passphrase or the secret. Hardware independent, so it's
-// unit tested on the host.
+// quote and a backslash. A line ends at a CR, an LF or both, and Backspace
+// works, as typed in a terminal. Each command gets one line back, starting
+// with "#ok" or "#err" so it stands out from the board's log in the same
+// stream; `show` never gives back a passphrase or the secret. An edit that
+// changes nothing isn't saved. Hardware independent, so it's unit tested on
+// the host.
 
 #include <optional>
 #include <string>
@@ -44,18 +47,20 @@ namespace config_console
 {
 
 // Longer lines are refused: the longest command fits with room to spare
-constexpr size_t MAX_LINE = 255;
+constexpr size_t MAX_LINE = 511;
 
-// Gathers characters into lines, dropping CRs
+// Gathers characters into lines
 class LineReader
 {
   public:
     // The line `c` ended, if it ended one. A line that was too long comes back
-    // as nothing but its first MAX_LINE + 1 characters, so it's refused.
+    // as its first MAX_LINE + 1 characters, so it's refused.
     std::optional<std::string> push(char c);
 
   private:
     std::string line;
+    // An LF straight after a CR ends no line of its own
+    bool after_cr = false;
 };
 
 // What `show` reports besides the config
@@ -65,6 +70,8 @@ struct BoardInfo
     std::string firmware;
     // The server it talks to with no host in its config
     std::string default_host;
+    // The server it's talking to: the one in its config when it booted
+    std::string host_in_use;
 };
 
 struct Outcome

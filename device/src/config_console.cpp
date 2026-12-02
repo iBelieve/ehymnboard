@@ -28,15 +28,26 @@ using device_config::Refusal;
 
 std::optional<std::string> LineReader::push(char c)
 {
-    if (c == '\r')
+    const bool was_after_cr = after_cr;
+    after_cr = c == '\r';
+    if (c == '\n' && was_after_cr)
     {
         return std::nullopt;
     }
-    if (c == '\n')
+    if (c == '\r' || c == '\n')
     {
         std::string done;
         done.swap(line);
         return done;
+    }
+    // Backspace or Delete, as terminals send for Backspace
+    if (c == '\b' || c == 0x7F)
+    {
+        if (!line.empty() && line.length() <= MAX_LINE)
+        {
+            line.pop_back();
+        }
+        return std::nullopt;
     }
     // Keep one character past the limit, so the line is refused rather than
     // cut short into a different command
@@ -151,6 +162,8 @@ static std::string show(const Config &config, const BoardInfo &info)
     json += ",\"firmware\":";
     append_json_string(json, info.firmware);
     json += ",\"server\":";
+    append_json_string(json, info.host_in_use);
+    json += ",\"nextServer\":";
     append_json_string(json, config.host.empty() ? info.default_host : config.host);
     json += ",\"networks\":[";
     for (size_t i = 0; i < config.networks.size(); i++)
@@ -167,26 +180,32 @@ static std::string show(const Config &config, const BoardInfo &info)
     return json;
 }
 
-static Outcome edited(const Config &config, const Refusal &refusal)
+// The outcome of an edit of `config` into `changed`: saved only if it changed
+static Outcome edited(const Config &config, const Config &changed, const Refusal &refusal)
 {
     if (!refusal.empty())
     {
         return {"#err " + refusal, std::nullopt};
     }
-    return {"#ok", config};
+    if (changed == config)
+    {
+        return {"#ok", std::nullopt};
+    }
+    return {"#ok", changed};
 }
 
-static Outcome wifi(const std::vector<std::string> &args, Config config)
+static Outcome wifi(const std::vector<std::string> &args, const Config &config)
 {
+    Config changed = config;
     if (args.size() == 4 && args[1] == "add")
     {
-        const auto refusal = device_config::add_network(config, args[2], args[3]);
-        return edited(config, refusal);
+        const auto refusal = device_config::add_network(changed, args[2], args[3]);
+        return edited(config, changed, refusal);
     }
     if (args.size() == 3 && args[1] == "remove")
     {
-        const auto refusal = device_config::remove_network(config, args[2]);
-        return edited(config, refusal);
+        const auto refusal = device_config::remove_network(changed, args[2]);
+        return edited(config, changed, refusal);
     }
     return {"#err usage: wifi add \"<ssid>\" \"<passphrase>\" | wifi remove \"<ssid>\"", std::nullopt};
 }
@@ -213,15 +232,21 @@ Outcome handle(const std::string &line, const Config &config, const BoardInfo &i
     {
         return wifi(args, config);
     }
-    if (command == "server" && args.size() <= 2)
+    if (command == "server" && args.size() == 2)
     {
         Config changed = config;
-        return edited(changed, device_config::set_host(changed, args.size() == 2 ? args[1] : ""));
+        const auto refusal = device_config::set_host(changed, args[1] == "default" ? "" : args[1]);
+        return edited(config, changed, refusal);
+    }
+    if (command == "server")
+    {
+        return {"#err usage: server <host> | server default", std::nullopt};
     }
     if (command == "secret" && args.size() == 2)
     {
         Config changed = config;
-        return edited(changed, device_config::set_secret(changed, args[1]));
+        const auto refusal = device_config::set_secret(changed, args[1]);
+        return edited(config, changed, refusal);
     }
     if (command == "show" && args.size() == 1)
     {

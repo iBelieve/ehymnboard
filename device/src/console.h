@@ -19,10 +19,18 @@
 #pragma once
 
 // Takes config commands (config_console.h) over USB serial. Polled from the
-// main loop and wherever the firmware waits a while (the start-up pause,
-// joining WiFi), so a board stuck off-line can still be set up.
+// main loop and while joining WiFi, so a board stuck off-line can still be
+// set up. Never before config_load() (config_store.h): a command typed sooner
+// waits in the USB buffer.
 
 #include <cstdint>
+
+// Notes whether the console rebooted the board; call once, early in main()
+void console_handle_boot();
+
+// Whether this boot came from the console's `reboot`, which the watchdog does
+// but isn't a watchdog timeout
+bool rebooted_from_console();
 
 // Handles whatever's come in over USB serial, without waiting
 void console_poll();

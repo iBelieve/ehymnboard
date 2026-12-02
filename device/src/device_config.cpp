@@ -25,8 +25,9 @@
 namespace device_config
 {
 
-// The record's layout. A later format may add fields after these (and must
-// keep reading this one), so a board keeps its settings across updates.
+// The record's layout. A later format may only add fields, in the bytes this
+// one leaves zero (and FLAGS' other bits), so older firmware can still read
+// it: A/B updates roll back.
 static constexpr uint32_t MAGIC = 0x31434845; // "EHC1"
 static constexpr uint8_t FORMAT = 1;
 static constexpr uint8_t FLAG_SECRET = 0x01;
@@ -35,7 +36,8 @@ static constexpr size_t MAGIC_AT = 0;
 static constexpr size_t FORMAT_AT = 4;
 static constexpr size_t COUNT_AT = 5;
 static constexpr size_t FLAGS_AT = 6;
-static constexpr size_t NETWORKS_AT = 8;
+static constexpr size_t SEQ_AT = 8;
+static constexpr size_t NETWORKS_AT = 12;
 // Each string field has room for its terminator
 static constexpr size_t SSID_FIELD = MAX_SSID + 1;
 static constexpr size_t PASSPHRASE_FIELD = MAX_PASSPHRASE + 1;
@@ -45,6 +47,7 @@ static constexpr size_t HOST_FIELD = MAX_HOST + 1;
 static constexpr size_t SECRET_AT = HOST_AT + HOST_FIELD;
 static constexpr size_t CRC_AT = RECORD_BYTES - 4;
 static_assert(SECRET_AT + SECRET_BYTES <= CRC_AT);
+static_assert(SECTOR_BYTES % RECORD_BYTES == 0);
 
 static void put_u32(RecordBytes &bytes, size_t at, uint32_t value)
 {
@@ -105,9 +108,10 @@ static Refusal check_ssid(const std::string &ssid)
     {
         return "an SSID is 1 to 32 bytes";
     }
-    if (ssid.find('\0') != std::string::npos)
+    // Nor anything a terminal's Backspace or a stray CR could leave behind
+    if (std::any_of(ssid.begin(), ssid.end(), [](char c) { return static_cast<unsigned char>(c) < 0x20 || c == 0x7F; }))
     {
-        return "an SSID can't hold a NUL";
+        return "an SSID can't hold control characters";
     }
     return {};
 }
@@ -133,20 +137,38 @@ static Refusal check_passphrase(const std::string &passphrase)
     return {};
 }
 
+static bool is_label_char(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-';
+}
+
+static bool is_label(const std::string &label)
+{
+    return !label.empty() && label.length() <= MAX_LABEL && label.front() != '-' && label.back() != '-' &&
+           std::all_of(label.begin(), label.end(), is_label_char);
+}
+
+// A DNS name: dot-separated labels of letters, digits and inner hyphens
 static Refusal check_host(const std::string &host)
 {
     if (host.length() > MAX_HOST)
     {
-        return "a host name is at most 63 characters";
+        return "a host name is at most 253 characters";
     }
-    const bool valid = std::all_of(host.begin(), host.end(), [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-';
-    });
-    if (!valid)
+    size_t start = 0;
+    while (true)
     {
-        return "a host name is letters, digits, dots and hyphens";
+        const size_t dot = std::min(host.find('.', start), host.length());
+        if (!is_label(host.substr(start, dot - start)))
+        {
+            return "a host name is labels of letters, digits and inner hyphens, between dots";
+        }
+        if (dot == host.length())
+        {
+            return {};
+        }
+        start = dot + 1;
     }
-    return {};
 }
 
 static std::vector<Network>::iterator find_network(Config &config, const std::string &ssid)
@@ -155,13 +177,14 @@ static std::vector<Network>::iterator find_network(Config &config, const std::st
                         [&ssid](const Network &network) { return network.ssid == ssid; });
 }
 
-RecordBytes encode(const Config &config)
+RecordBytes encode(const Config &config, uint32_t seq)
 {
     RecordBytes bytes{};
     put_u32(bytes, MAGIC_AT, MAGIC);
     bytes[FORMAT_AT] = FORMAT;
     bytes[COUNT_AT] = static_cast<uint8_t>(std::min(config.networks.size(), MAX_NETWORKS));
     bytes[FLAGS_AT] = config.secret ? FLAG_SECRET : 0;
+    put_u32(bytes, SEQ_AT, seq);
     for (size_t i = 0; i < bytes[COUNT_AT]; i++)
     {
         const auto at = NETWORKS_AT + i * NETWORK_FIELD;
@@ -188,31 +211,31 @@ static std::optional<Network> decode_network(const uint8_t *bytes, size_t at)
     return Network{*ssid, *passphrase};
 }
 
-std::optional<Config> decode(const uint8_t *bytes)
+std::optional<Decoded> decode(const uint8_t *bytes)
 {
-    if (get_u32(bytes, MAGIC_AT) != MAGIC || bytes[FORMAT_AT] != FORMAT ||
-        get_u32(bytes, CRC_AT) != boot::crc32(bytes, CRC_AT) || bytes[COUNT_AT] > MAX_NETWORKS)
+    if (get_u32(bytes, MAGIC_AT) != MAGIC || bytes[FORMAT_AT] < FORMAT ||
+        get_u32(bytes, CRC_AT) != boot::crc32(bytes, CRC_AT))
     {
         return std::nullopt;
     }
 
-    Config config;
-    for (size_t i = 0; i < bytes[COUNT_AT]; i++)
+    Decoded decoded{{}, get_u32(bytes, SEQ_AT)};
+    auto &config = decoded.config;
+    const size_t count = std::min<size_t>(bytes[COUNT_AT], MAX_NETWORKS);
+    for (size_t i = 0; i < count; i++)
     {
         auto network = decode_network(bytes, NETWORKS_AT + i * NETWORK_FIELD);
-        if (!network || find_network(config, network->ssid) != config.networks.end())
+        if (network && find_network(config, network->ssid) == config.networks.end())
         {
-            return std::nullopt;
+            config.networks.push_back(*network);
         }
-        config.networks.push_back(*network);
     }
 
     auto host = get_string(bytes, HOST_AT, HOST_FIELD);
-    if (!host || !check_host(*host).empty())
+    if (host && (host->empty() || check_host(*host).empty()))
     {
-        return std::nullopt;
+        config.host = *host;
     }
-    config.host = *host;
 
     if ((bytes[FLAGS_AT] & FLAG_SECRET) != 0)
     {
@@ -220,7 +243,38 @@ std::optional<Config> decode(const uint8_t *bytes)
         std::copy_n(bytes + SECRET_AT, SECRET_BYTES, secret.begin());
         config.secret = secret;
     }
-    return config;
+    return decoded;
+}
+
+std::optional<Found> newest(const uint8_t *sector)
+{
+    std::optional<Found> found;
+    for (size_t slot = 0; slot < SLOTS; slot++)
+    {
+        auto decoded = decode(sector + slot * RECORD_BYTES);
+        if (decoded && (!found || decoded->seq > found->seq))
+        {
+            found = Found{decoded->config, decoded->seq, slot};
+        }
+    }
+    return found;
+}
+
+static bool is_erased(const uint8_t *bytes)
+{
+    return std::all_of(bytes, bytes + RECORD_BYTES, [](uint8_t b) { return b == 0xFF; });
+}
+
+Write plan_save(const uint8_t *sector, const Config &config)
+{
+    const auto latest = newest(sector);
+    const uint32_t seq = latest ? latest->seq + 1 : 1;
+    const size_t next = latest ? latest->slot + 1 : 0;
+    if (next < SLOTS && is_erased(sector + next * RECORD_BYTES))
+    {
+        return {false, next, encode(config, seq)};
+    }
+    return {true, 0, encode(config, seq)};
 }
 
 Refusal add_network(Config &config, const std::string &ssid, const std::string &passphrase)
@@ -264,7 +318,7 @@ Refusal remove_network(Config &config, const std::string &ssid)
 
 Refusal set_host(Config &config, const std::string &host)
 {
-    if (auto refusal = check_host(host); !refusal.empty())
+    if (auto refusal = host.empty() ? Refusal{} : check_host(host); !refusal.empty())
     {
         return refusal;
     }

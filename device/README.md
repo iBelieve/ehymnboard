@@ -14,18 +14,21 @@ Copy `secrets.example.h` to `secrets.h` and replace the example config with one 
 
 Each board keeps its own settings in flash (`src/device_config.h`, in the sector at `0x1FE000`), so one firmware image can serve every board: up to four WiFi networks, the server's host name (the build's `EHYMNBOARD_SERVER_HOST` if none) and the board's secret. Updates and `SavedState` writes leave the sector alone, and writing it never touches the panels. A board with networks in its config joins only those; one with none joins the build's (`secrets.h`).
 
-They're set over USB serial (`src/config_console.h`), one command per line, from any serial terminal or the admin's "Set up a board" page:
+They're set over USB serial (`src/config_console.h`), one command per line, from the admin's "Set up a board" page or a serial terminal (turn on its local echo: the board doesn't echo):
 
 ```text
 wifi add "St. Paul's WiFi" "the passphrase"   adds a network, or changes its passphrase
 wifi remove "St. Paul's WiFi"                 removes one (never the last)
-server hymnboard.example.org                  the server; `server` alone for the build's
+server hymnboard.example.org                  the server, from the next boot
+server default                                the build's server, from the next boot
 secret <64 hex digits>                        the board's secret
 show                                          the board and its config, as JSON
 reboot
 ```
 
-Each command gets one line back, `#ok` or `#err` and why, in among the board's log. `show` never gives back a passphrase or the secret, and the log never prints one. The board takes commands while it's joining WiFi too, and a network added then is tried at its next scan, so a board that can't get online can be set up without a reboot; a new server is used from the next boot. A power cut while the config is being written leaves the board with none, back on the build's settings.
+Each command gets one line back, `#ok` or `#err` and why, in among the board's log. `show` never gives back a passphrase or the secret, and the log never prints one. The board takes commands while it's joining WiFi too, and a network added then is tried at its next scan, so a board that can't get online can be set up without a reboot. It won't `reboot` new firmware that's still on trial, since that would use up one of its trial boots.
+
+The sector holds four 1 KB records, written in turn, each numbered and with its own CRC, and the newest whole one wins: a power cut while one is written leaves the one before. Only every fourth save erases the sector first; a cut during that erase can leave no whole record, and the board then falls back to the build's settings. An edit that changes nothing isn't written. Later firmware may add fields to the record, but must keep these where they are, so a board rolled back to this firmware keeps its settings.
 
 ### OTA Key
 

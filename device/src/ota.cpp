@@ -526,6 +526,11 @@ static bool awaiting_commit()
     return !firmware_committed && booted_after_update;
 }
 
+bool ota_awaiting_commit()
+{
+    return awaiting_commit();
+}
+
 // Whether newly installed firmware can make an https:// request (a version
 // check), tried every half minute while the socket is live. Any answer from
 // the server will do, even an error status: that's the server's trouble, not

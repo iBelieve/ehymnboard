@@ -121,6 +121,8 @@ export interface BoardEvents {
   display: { screen: number; frame: Uint8Array; updateControl: number };
   serial: string;
   reboot: { reason: string };
+  /** A flash erase or program, as it starts */
+  flash: FlashOp;
 }
 
 type Listeners = { [K in keyof BoardEvents]: Set<(arg: BoardEvents[K]) => void> };
@@ -141,12 +143,13 @@ export class Board {
     display: new Set(),
     serial: new Set(),
     reboot: new Set(),
+    flash: new Set(),
   };
   serial = "";
   /** The host's end of the USB serial port, while the firmware has one. */
   #cdc?: USBCDC;
-  /** The firmware's waiting OUT (host to device) read, held until there's something to send. */
-  #pendingRead?: () => void;
+  /** The firmware's waiting OUT (host to device) reads, by endpoint, held until there's something to send. */
+  readonly #pendingReads = new Map<number, () => void>();
   boots = 0;
   flashWrites = 0;
   /** REASON for the watchdog reset run() should do next, or 0. */
@@ -285,7 +288,7 @@ export class Board {
   attachSerial(mcu: RP2040) {
     const cdc = new USBCDC(mcu.usbCtrl);
     this.#cdc = cdc;
-    this.#pendingRead = undefined;
+    this.#pendingReads.clear();
     // USBCDC answers every OUT (host to device) poll at once, with zero bytes
     // if nothing was typed, so TinyUSB would re-arm the endpoint every 10 us
     // and the CPU never sleep. Like a real host, NAK them (hold the read)
@@ -296,7 +299,7 @@ export class Board {
       if (cdc.txFIFO.itemCount > 0) {
         read();
       } else {
-        this.#pendingRead = read;
+        this.#pendingReads.set(endpoint, read);
       }
     };
     cdc.onSerialData = (bytes) => {
@@ -327,9 +330,12 @@ export class Board {
     for (const byte of bytes) {
       cdc.sendSerialByte(byte);
     }
-    const read = this.#pendingRead;
-    this.#pendingRead = undefined;
-    read?.();
+    // USBCDC only answers its own OUT endpoint's read; the others stay waiting
+    const reads = [...this.#pendingReads.values()];
+    this.#pendingReads.clear();
+    for (const read of reads) {
+      read();
+    }
   }
 
   /**
@@ -398,7 +404,9 @@ export class Board {
     }
     const kind = pc === this.romErase ? "erase" : "program";
     const length = kind === "erase" ? r[1] : r[2];
-    const short = this.#cutsShort({ kind, offset: r[0], length });
+    const op: FlashOp = { kind, offset: r[0], length };
+    this.emit("flash", op);
+    const short = this.#cutsShort(op);
     const done = short ? length >> 4 : length;
     if (kind === "erase") {
       this.flash.fill(0xff, r[0], r[0] + done);

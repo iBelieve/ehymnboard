@@ -40,11 +40,16 @@ constexpr size_t MAX_SSID = 32;
 // A WPA2 passphrase is 8 to 63 characters, or a 64-character hex key
 constexpr size_t MIN_PASSPHRASE = 8;
 constexpr size_t MAX_PASSPHRASE = 64;
-constexpr size_t MAX_HOST = 63;
+// A DNS name, without a trailing dot, and each of its labels
+constexpr size_t MAX_HOST = 253;
+constexpr size_t MAX_LABEL = 63;
 constexpr size_t SECRET_BYTES = 32;
 
-// The record in flash: two flash pages, ending in a CRC-32 of the rest
-constexpr size_t RECORD_BYTES = 512;
+// A record in flash: four flash pages, ending in a CRC-32 of the rest. Its
+// sector holds four, written in turn (see plan_save()).
+constexpr size_t RECORD_BYTES = 1024;
+constexpr size_t SECTOR_BYTES = 4096;
+constexpr size_t SLOTS = SECTOR_BYTES / RECORD_BYTES;
 using RecordBytes = std::array<uint8_t, RECORD_BYTES>;
 
 struct Network
@@ -72,12 +77,48 @@ struct Config
     {
         return networks == other.networks && host == other.host && secret == other.secret;
     }
+    bool operator!=(const Config &other) const
+    {
+        return !(*this == other);
+    }
 };
 
-RecordBytes encode(const Config &config);
-// Nothing if `bytes` (RECORD_BYTES of them) isn't a whole, valid record, such
-// as erased flash or a write a power cut tore
-std::optional<Config> decode(const uint8_t *bytes);
+// `seq` numbers the saves, so the newest record in the sector wins
+RecordBytes encode(const Config &config, uint32_t seq);
+
+struct Decoded
+{
+    Config config;
+    uint32_t seq = 0;
+};
+
+// Nothing if `bytes` (RECORD_BYTES of them) isn't a whole record, such as
+// erased flash or a write a power cut tore. Reads records of later formats
+// too (they keep this one's fields where they are), so a board rolled back
+// to older firmware keeps its settings, and leaves out a network or host
+// this firmware wouldn't take rather than the whole record.
+std::optional<Decoded> decode(const uint8_t *bytes);
+
+// The sector's newest whole record, and its slot
+struct Found
+{
+    Config config;
+    uint32_t seq = 0;
+    size_t slot = 0;
+};
+std::optional<Found> newest(const uint8_t *sector);
+
+// How to save a config into the sector (SECTOR_BYTES at `sector`): into the
+// slot after the newest record, if it's erased, so a power cut part way
+// through leaves the newest record whole. Only when the sector's full is it
+// erased first, and the record written into the first slot.
+struct Write
+{
+    bool erase_first = false;
+    size_t slot = 0;
+    RecordBytes record{};
+};
+Write plan_save(const uint8_t *sector, const Config &config);
 
 // Why an edit was refused; empty if it was made
 using Refusal = std::string;

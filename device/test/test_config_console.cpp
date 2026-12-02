@@ -15,7 +15,7 @@ using device_config::Network;
 namespace
 {
 
-const BoardInfo INFO{"E6614103E71F8D26", "2026.12.02-abc1234", "hymnboard.sonrise.io"};
+const BoardInfo INFO{"E6614103E71F8D26", "2026.12.02-abc1234", "hymnboard.sonrise.io", "hymnboard.sonrise.io"};
 
 Outcome run(const std::string &line, const Config &config = {})
 {
@@ -31,18 +31,35 @@ Config one_network()
 
 } // namespace
 
-TEST(LineReader, SplitsLinesAndDropsCarriageReturns)
+std::vector<std::string> lines_of(const std::string &typed)
 {
     LineReader reader;
     std::vector<std::string> lines;
-    for (const char c : std::string("show\r\nwifi add a b\n\n"))
+    for (const char c : typed)
     {
         if (auto line = reader.push(c))
         {
             lines.push_back(*line);
         }
     }
-    EXPECT_EQ(lines, (std::vector<std::string>{"show", "wifi add a b", ""}));
+    return lines;
+}
+
+TEST(LineReader, EndsLinesAtCrLfOrBoth)
+{
+    // As a Web Serial page, screen or minicom, and some terminals send them
+    EXPECT_EQ(lines_of("show\nwifi add a b\n\n"), (std::vector<std::string>{"show", "wifi add a b", ""}));
+    EXPECT_EQ(lines_of("show\rshow\r"), (std::vector<std::string>{"show", "show"}));
+    EXPECT_EQ(lines_of("show\r\nshow\r\n\r\n"), (std::vector<std::string>{"show", "show", ""}));
+    EXPECT_EQ(lines_of("show\n\rshow\r"), (std::vector<std::string>{"show", "", "show"}));
+}
+
+TEST(LineReader, TakesBackspaces)
+{
+    EXPECT_EQ(lines_of("wifi add Churhc\x7f\x7f"
+                       "ch pass\b\bss\n"),
+              (std::vector<std::string>{"wifi add Church pass"}));
+    EXPECT_EQ(lines_of("\b\x7fshow\n"), (std::vector<std::string>{"show"}));
 }
 
 TEST(LineReader, KeepsEnoughOfALongLineToRefuseIt)
@@ -56,6 +73,16 @@ TEST(LineReader, KeepsEnoughOfALongLineToRefuseIt)
     ASSERT_TRUE(line);
     EXPECT_EQ(line->length(), config_console::MAX_LINE + 1);
     EXPECT_EQ(run(*line).reply, "#err line too long");
+    // Backspace can't take a too-long line back under the limit
+    for (size_t i = 0; i < 1000; i++)
+    {
+        reader.push('x');
+    }
+    for (size_t i = 0; i < 1000; i++)
+    {
+        reader.push('\b');
+    }
+    EXPECT_EQ(reader.push('\n')->length(), config_console::MAX_LINE + 1);
     // ...and starts afresh after it
     for (const char c : std::string("show"))
     {
@@ -99,10 +126,28 @@ TEST(ConfigConsole, RemovesANetworkButNotTheLast)
     EXPECT_EQ(outcome.save->networks, (std::vector<Network>{{"Hall", "password2"}}));
 }
 
+TEST(ConfigConsole, EditsThatChangeNothingSaveNothing)
+{
+    auto config = one_network();
+    config.host = "preview.example.test";
+    config.secret = device_config::Secret{0xAA};
+    for (const auto *line : {"wifi add Church password1", "server preview.example.test",
+                             "secret aa00000000000000000000000000000000000000000000000000000000000000"})
+    {
+        const auto outcome = run(line, config);
+        EXPECT_EQ(outcome.reply, "#ok") << line;
+        EXPECT_FALSE(outcome.save) << line;
+    }
+    config.host = "";
+    const auto outcome = run("server default", config);
+    EXPECT_EQ(outcome.reply, "#ok");
+    EXPECT_FALSE(outcome.save);
+}
+
 TEST(ConfigConsole, RefusalsSaveNothing)
 {
     for (const auto *line : {"wifi add Church short", "wifi remove Nowhere", "server bad/host", "secret 1234",
-                             "wifi add", "wifi", "wifi list", "wifi add a b c"})
+                             "wifi add", "wifi", "wifi list", "wifi add a b c", "server", "server a b"})
     {
         const auto outcome = run(line, one_network());
         EXPECT_EQ(outcome.reply.rfind("#err ", 0), 0u) << line;
@@ -119,12 +164,14 @@ TEST(ConfigConsole, SetsAndResetsTheServer)
     EXPECT_EQ(outcome.save->host, "preview.example.workers.dev");
     EXPECT_EQ(outcome.save->networks, one_network().networks);
 
-    for (const auto *line : {"server", "server \"\""})
+    const auto previewed = *outcome.save;
+    for (const auto *line : {"server default", "server \"\""})
     {
-        outcome = run(line, *outcome.save);
+        outcome = run(line, previewed);
         ASSERT_TRUE(outcome.save) << line;
         EXPECT_EQ(outcome.save->host, "") << line;
     }
+    EXPECT_EQ(run("server", previewed).reply, "#err usage: server <host> | server default");
 }
 
 TEST(ConfigConsole, SetsTheSecret)
@@ -142,20 +189,22 @@ TEST(ConfigConsole, ShowsTheBoardWithoutItsSecrets)
     config.networks = {{"Church", "password1"}, {"Say \"hi\"\x01", "password2"}};
     config.secret = device_config::Secret{0xAB};
     const auto outcome = run("show", config);
-    EXPECT_EQ(outcome.reply,
-              R"(#ok {"id":"E6614103E71F8D26","firmware":"2026.12.02-abc1234",)"
-              R"("server":"hymnboard.sonrise.io","networks":["Church","Say \"hi\"\u0001"],"secret":true})");
+    EXPECT_EQ(outcome.reply, R"(#ok {"id":"E6614103E71F8D26","firmware":"2026.12.02-abc1234",)"
+                             R"("server":"hymnboard.sonrise.io","nextServer":"hymnboard.sonrise.io",)"
+                             R"("networks":["Church","Say \"hi\"\u0001"],"secret":true})");
     EXPECT_EQ(outcome.reply.find("password"), std::string::npos);
     EXPECT_EQ(outcome.reply.find("ab0000"), std::string::npos);
     EXPECT_FALSE(outcome.save);
 }
 
-TEST(ConfigConsole, ShowsAConfiguredServer)
+TEST(ConfigConsole, ShowsTheServerInUseAndTheNextBoots)
 {
     Config config;
     config.host = "preview.example.workers.dev";
-    EXPECT_EQ(run("show", config).reply, R"(#ok {"id":"E6614103E71F8D26","firmware":"2026.12.02-abc1234",)"
-                                         R"("server":"preview.example.workers.dev","networks":[],"secret":false})");
+    EXPECT_EQ(run("show", config).reply,
+              R"(#ok {"id":"E6614103E71F8D26","firmware":"2026.12.02-abc1234",)"
+              R"("server":"hymnboard.sonrise.io","nextServer":"preview.example.workers.dev",)"
+              R"("networks":[],"secret":false})");
 }
 
 TEST(ConfigConsole, Reboots)
@@ -223,6 +272,7 @@ RC_GTEST_PROP(ConfigConsoleProps, AnyLineGetsOneReplyAndKeepsTheConfigValid, (co
     if (outcome.save)
     {
         RC_ASSERT(!outcome.save->networks.empty());
-        RC_ASSERT(device_config::decode(device_config::encode(*outcome.save).data()) == outcome.save);
+        const auto decoded = device_config::decode(device_config::encode(*outcome.save, 1).data());
+        RC_ASSERT(decoded && decoded->config == *outcome.save);
     }
 }

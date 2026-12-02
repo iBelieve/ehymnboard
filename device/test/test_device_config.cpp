@@ -1,5 +1,7 @@
 #include "device_config.h"
 
+#include <functional>
+#include <ostream>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -7,9 +9,21 @@
 
 #include "boot_control.h"
 
+namespace device_config
+{
+// For RapidCheck's counterexamples
+void showValue(const Config &config, std::ostream &os)
+{
+    os << "networks:";
+    for (const auto &network : config.networks)
+    {
+        os << " [" << network.ssid << "]/[" << network.passphrase << "]";
+    }
+    os << ", host: [" << config.host << "], secret: " << (config.secret ? "yes" : "no");
+}
+} // namespace device_config
+
 using device_config::Config;
-using device_config::decode;
-using device_config::encode;
 using device_config::Network;
 using device_config::RecordBytes;
 
@@ -30,6 +44,29 @@ Config sample()
     return config;
 }
 
+RecordBytes encode(const Config &config)
+{
+    return device_config::encode(config, 1);
+}
+
+// The config a record holds, if it's whole
+std::optional<Config> decode(const uint8_t *bytes)
+{
+    auto decoded = device_config::decode(bytes);
+    if (!decoded)
+    {
+        return std::nullopt;
+    }
+    return decoded->config;
+}
+
+// Where encode() puts things (device_config.cpp)
+constexpr size_t FORMAT_AT = 4;
+constexpr size_t COUNT_AT = 5;
+constexpr size_t NETWORKS_AT = 12;
+constexpr size_t NETWORK_FIELD = 33 + 65;
+constexpr size_t HOST_AT = NETWORKS_AT + 4 * NETWORK_FIELD;
+
 // Rewrites the CRC, so a test can check what decode makes of a field
 void reseal(RecordBytes &bytes)
 {
@@ -48,14 +85,33 @@ rc::Gen<std::string> printable(size_t min, size_t max)
 
 rc::Gen<std::string> any_ssid()
 {
-    return rc::gen::suchThat(rc::gen::container<std::string>(rc::gen::inRange<char>(1, 127)),
+    return rc::gen::suchThat(rc::gen::container<std::string>(rc::gen::inRange<char>(0x20, 0x7F)),
                              [](const std::string &s) { return !s.empty() && s.length() <= 32; });
 }
 
+rc::Gen<std::string> any_label()
+{
+    return rc::gen::suchThat(
+        rc::gen::container<std::string>(rc::gen::element('a', 'z', 'Q', '0', '9', '-')),
+        [](const std::string &s) { return !s.empty() && s.length() <= 63 && s.front() != '-' && s.back() != '-'; });
+}
+
+// Empty (the build's server), or a valid host name
 rc::Gen<std::string> any_host()
 {
-    return rc::gen::suchThat(rc::gen::container<std::string>(rc::gen::element('a', 'z', 'Q', '0', '9', '.', '-')),
-                             [](const std::string &s) { return s.length() <= 63; });
+    return rc::gen::map(rc::gen::container<std::vector<std::string>>(any_label()),
+                        [](const std::vector<std::string> &labels) {
+                            std::string host;
+                            for (const auto &label : labels)
+                            {
+                                if (host.length() + label.length() + 1 > 253)
+                                {
+                                    break;
+                                }
+                                host += (host.empty() ? "" : ".") + label;
+                            }
+                            return host;
+                        });
 }
 
 // Any config the edits can make
@@ -117,53 +173,73 @@ TEST(DeviceConfig, ATornWriteIsNoConfig)
     EXPECT_FALSE(decode(bytes.data()));
 }
 
-TEST(DeviceConfig, AnotherFormatIsNoConfig)
+TEST(DeviceConfig, AnEarlierFormatIsNoConfig)
 {
     auto bytes = encode(sample());
-    bytes[4] = 2;
+    bytes[FORMAT_AT] = 0;
     reseal(bytes);
     EXPECT_FALSE(decode(bytes.data()));
 }
 
-TEST(DeviceConfig, TooManyNetworksIsNoConfig)
+TEST(DeviceConfig, ReadsALaterFormatsFields)
+{
+    // As after a rollback from firmware that wrote a later format, with
+    // fields of its own after these
+    auto bytes = encode(sample());
+    bytes[FORMAT_AT] = 2;
+    bytes[6] |= 0x80;
+    std::fill(bytes.end() - 100, bytes.end() - 4, 0x5A);
+    reseal(bytes);
+    EXPECT_EQ(decode(bytes.data()), sample());
+}
+
+TEST(DeviceConfig, ReadsAtMostFourNetworks)
 {
     auto bytes = encode(sample());
-    bytes[5] = 5;
+    bytes[COUNT_AT] = 200;
     reseal(bytes);
-    EXPECT_FALSE(decode(bytes.data()));
+    const auto config = decode(bytes.data());
+    ASSERT_TRUE(config);
+    EXPECT_EQ(config->networks, sample().networks);
 }
 
-TEST(DeviceConfig, AnUnterminatedSsidIsNoConfig)
+TEST(DeviceConfig, LeavesOutANetworkItWouldntTake)
+{
+    const std::vector<std::pair<std::function<void(RecordBytes &)>, std::vector<Network>>> cases = {
+        // The first SSID, unterminated
+        {[](RecordBytes &bytes) { std::fill_n(bytes.begin() + NETWORKS_AT, 33, 'x'); },
+         {{"Office", "spiritual songs"}}},
+        // The first passphrase, cut to 3 characters
+        {[](RecordBytes &bytes) { bytes[NETWORKS_AT + 33 + 3] = 0; }, {{"Office", "spiritual songs"}}},
+        // The first SSID, the same as the second: the first is kept
+        {[](RecordBytes &bytes) {
+             const std::string office = "Office";
+             std::copy(office.c_str(), office.c_str() + office.length() + 1, bytes.begin() + NETWORKS_AT);
+         },
+         {{"Office", "hymns-and-psalms"}}},
+    };
+    for (size_t i = 0; i < cases.size(); i++)
+    {
+        auto bytes = encode(sample());
+        cases[i].first(bytes);
+        reseal(bytes);
+        const auto config = decode(bytes.data());
+        ASSERT_TRUE(config) << i;
+        EXPECT_EQ(config->networks, cases[i].second) << i;
+        EXPECT_EQ(config->host, sample().host) << i;
+        EXPECT_EQ(config->secret, sample().secret) << i;
+    }
+}
+
+TEST(DeviceConfig, LeavesOutAHostItWouldntTake)
 {
     auto bytes = encode(sample());
-    std::fill(bytes.begin() + 8, bytes.begin() + 8 + 33, 'x');
+    bytes[HOST_AT + 3] = ' ';
     reseal(bytes);
-    EXPECT_FALSE(decode(bytes.data()));
-}
-
-TEST(DeviceConfig, AnInvalidPassphraseIsNoConfig)
-{
-    auto bytes = encode(sample());
-    // The first network's passphrase, cut to 3 characters
-    bytes[8 + 33 + 3] = 0;
-    reseal(bytes);
-    EXPECT_FALSE(decode(bytes.data()));
-}
-
-TEST(DeviceConfig, ADuplicateNetworkIsNoConfig)
-{
-    Config config = sample();
-    config.networks[1].ssid = config.networks[0].ssid;
-    auto bytes = encode(config);
-    EXPECT_FALSE(decode(bytes.data()));
-}
-
-TEST(DeviceConfig, AnInvalidHostIsNoConfig)
-{
-    Config config = sample();
-    config.host = "bad host";
-    auto bytes = encode(config);
-    EXPECT_FALSE(decode(bytes.data()));
+    const auto config = decode(bytes.data());
+    ASSERT_TRUE(config);
+    EXPECT_EQ(config->host, "");
+    EXPECT_EQ(config->networks, sample().networks);
 }
 
 TEST(DeviceConfig, AddsNetworks)
@@ -200,8 +276,14 @@ TEST(DeviceConfig, RefusesBadSsids)
     Config config;
     EXPECT_EQ(device_config::add_network(config, "", "password"), "an SSID is 1 to 32 bytes");
     EXPECT_EQ(device_config::add_network(config, std::string(33, 'x'), "password"), "an SSID is 1 to 32 bytes");
-    EXPECT_EQ(device_config::add_network(config, std::string("a\0b", 3), "password"), "an SSID can't hold a NUL");
+    for (const auto &ssid :
+         {std::string("a\0b", 3), std::string("Churhc\x7f\x7f"), std::string("a\tb"), std::string("a\rb")})
+    {
+        EXPECT_EQ(device_config::add_network(config, ssid, "password"), "an SSID can't hold control characters");
+    }
     EXPECT_EQ(device_config::add_network(config, std::string(32, 'x'), "password"), "");
+    // Any other bytes, such as UTF-8
+    EXPECT_EQ(device_config::add_network(config, "Caf\xc3\xa9 \"Wi-Fi\"", "password"), "");
 }
 
 TEST(DeviceConfig, RefusesBadPassphrases)
@@ -230,11 +312,25 @@ TEST(DeviceConfig, RemovesNetworksButNotTheLast)
 TEST(DeviceConfig, SetsTheHost)
 {
     Config config = sample();
-    EXPECT_EQ(device_config::set_host(config, "preview-1.hymnboard.workers.dev"), "");
-    EXPECT_EQ(config.host, "preview-1.hymnboard.workers.dev");
-    EXPECT_EQ(device_config::set_host(config, "bad/host"), "a host name is letters, digits, dots and hyphens");
-    EXPECT_EQ(device_config::set_host(config, std::string(64, 'a')), "a host name is at most 63 characters");
-    EXPECT_EQ(config.host, "preview-1.hymnboard.workers.dev");
+    // As long as a Worker preview's alias host can be
+    const std::string preview = "claude-project-thread-v6irt4-1-config-hymnboard.some-account.workers.dev";
+    EXPECT_EQ(device_config::set_host(config, preview), "");
+    EXPECT_EQ(config.host, preview);
+    const std::string longest =
+        std::string(63, 'a') + "." + std::string(63, 'b') + "." + std::string(63, 'c') + "." + std::string(61, 'd');
+    EXPECT_EQ(longest.length(), 253u);
+    EXPECT_EQ(device_config::set_host(config, longest), "");
+    EXPECT_EQ(device_config::set_host(config, longest + "e"), "a host name is at most 253 characters");
+    for (const auto *bad : {"bad/host", ".", "-", "a..b", "x.io.", ".x.io", "-a.io", "a-.io", "a_b.io", "a b"})
+    {
+        EXPECT_EQ(device_config::set_host(config, bad),
+                  "a host name is labels of letters, digits and inner hyphens, between dots")
+            << bad;
+    }
+    EXPECT_EQ(device_config::set_host(config, std::string(64, 'a') + ".io"),
+              "a host name is labels of letters, digits and inner hyphens, between dots");
+    EXPECT_EQ(device_config::set_host(config, "x-1.Example.ORG"), "");
+    EXPECT_EQ(device_config::set_host(config, "localhost"), "");
     EXPECT_EQ(device_config::set_host(config, ""), "");
     EXPECT_EQ(config.host, "");
 }
@@ -272,7 +368,7 @@ RC_GTEST_PROP(DeviceConfigProps, AnyCorruptionIsCaught, ())
     RC_ASSERT(!decode(bytes.data()));
 }
 
-RC_GTEST_PROP(DeviceConfigProps, AnyBytesDecodeSafely, (const std::array<uint8_t, 512> &bytes))
+RC_GTEST_PROP(DeviceConfigProps, AnyBytesDecodeSafely, (const std::array<uint8_t, 1024> &bytes))
 {
     // Whatever's in flash, decode never reads past it and anything it accepts
     // encodes back to the same bytes
@@ -287,10 +383,9 @@ RC_GTEST_PROP(DeviceConfigProps, ValidRecordsWithAnyFieldsDecodeSafely, ())
 {
     // Random bytes almost never pass the CRC; sealing them does, so this
     // exercises decode's own checks
-    auto bytes = *rc::gen::arbitrary<std::array<uint8_t, 512>>();
+    auto bytes = *rc::gen::arbitrary<std::array<uint8_t, 1024>>();
     const auto base = encode(*any_config());
-    std::copy(base.begin(), base.begin() + 8, bytes.begin());
-    bytes[5] = static_cast<uint8_t>(*rc::gen::inRange(0, 6));
+    std::copy(base.begin(), base.begin() + 5, bytes.begin());
     reseal(bytes);
     const auto config = decode(bytes.data());
     if (config)
@@ -327,4 +422,127 @@ RC_GTEST_PROP(DeviceConfigProps, EditsKeepTheConfigValid, ())
         const auto bytes = encode(config);
         RC_ASSERT(decode(bytes.data()) == config);
     }
+}
+
+namespace
+{
+
+// The config's flash sector, as the board's flash would do it: an erase sets
+// bytes to 0xFF, a program can only clear bits
+struct Sector
+{
+    std::array<uint8_t, device_config::SECTOR_BYTES> bytes;
+    int erases = 0;
+
+    Sector()
+    {
+        bytes.fill(0xFF);
+    }
+
+    // Saves `config`, unless a power cut stops the program after `cut_at` of
+    // the record's bytes. Returns the write it planned.
+    device_config::Write save(const Config &config, size_t cut_at = device_config::RECORD_BYTES)
+    {
+        auto write = device_config::plan_save(bytes.data(), config);
+        if (write.erase_first)
+        {
+            bytes.fill(0xFF);
+            erases++;
+        }
+        for (size_t i = 0; i < cut_at; i++)
+        {
+            bytes[write.slot * device_config::RECORD_BYTES + i] &= write.record[i];
+        }
+        return write;
+    }
+
+    std::optional<Config> load() const
+    {
+        auto found = device_config::newest(bytes.data());
+        if (!found)
+        {
+            return std::nullopt;
+        }
+        return found->config;
+    }
+};
+
+Config numbered(int n)
+{
+    Config config;
+    device_config::add_network(config, "Network " + std::to_string(n), "password");
+    return config;
+}
+
+} // namespace
+
+TEST(ConfigSector, AnErasedSectorHasNoConfig)
+{
+    const Sector sector;
+    EXPECT_FALSE(sector.load());
+}
+
+TEST(ConfigSector, SavesIntoEachSlotInTurnAndErasesOnlyWhenFull)
+{
+    Sector sector;
+    for (int n = 0; n < 9; n++)
+    {
+        const auto write = sector.save(numbered(n));
+        EXPECT_EQ(write.slot, static_cast<size_t>(n % 4)) << n;
+        EXPECT_EQ(write.erase_first, n == 4 || n == 8) << n;
+        EXPECT_EQ(sector.load(), numbered(n)) << n;
+    }
+    EXPECT_EQ(sector.erases, 2);
+}
+
+TEST(ConfigSector, ErasesASectorItCantRead)
+{
+    Sector sector;
+    sector.bytes.fill(0);
+    const auto write = sector.save(numbered(1));
+    EXPECT_TRUE(write.erase_first);
+    EXPECT_EQ(sector.load(), numbered(1));
+}
+
+TEST(ConfigSector, APowerCutWhileWritingASlotKeepsTheLastConfig)
+{
+    Sector sector;
+    sector.save(numbered(1));
+    sector.save(numbered(2), 32);
+    EXPECT_EQ(sector.load(), numbered(1));
+    // The torn slot isn't erased, so the next save erases the sector first
+    const auto write = sector.save(numbered(3));
+    EXPECT_TRUE(write.erase_first);
+    EXPECT_EQ(sector.load(), numbered(3));
+}
+
+RC_GTEST_PROP(ConfigSectorProps, APowerCutAnywhereLeavesTheOldConfigOrTheNew, ())
+{
+    // After any run of saves, a save cut short anywhere leaves the config it
+    // replaced, unless the sector was full and had to be erased first
+    Sector sector;
+    const auto saves = *rc::gen::inRange(0, 12);
+    for (int n = 0; n < saves; n++)
+    {
+        sector.save(numbered(n));
+    }
+    const auto before = sector.load();
+    const auto cut_at = *rc::gen::inRange<size_t>(0, device_config::RECORD_BYTES + 1);
+    const auto write = sector.save(numbered(100), cut_at);
+    const auto after = sector.load();
+    if (cut_at == device_config::RECORD_BYTES)
+    {
+        RC_ASSERT(after == numbered(100));
+    }
+    else if (write.erase_first)
+    {
+        RC_ASSERT(!after);
+    }
+    else
+    {
+        RC_ASSERT(after == before);
+    }
+    // ...and the next save works either way
+    sector.save(numbered(200));
+    RC_ASSERT(sector.load() == numbered(200));
 }

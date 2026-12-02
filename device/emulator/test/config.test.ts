@@ -24,13 +24,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { FlashOp } from "../src/board.ts";
 import type { Emulator } from "../src/emulator.ts";
-import { boot, count, waitForFirstImages } from "./helpers.ts";
+import { OtaBuild } from "../src/ota-image.ts";
+import { boot, count, FIRMWARE, waitForFirstImages } from "./helpers.ts";
 
-/** The config's sector (config_store.cpp) and SavedState's, after it */
+/** The config's sector (config_store.cpp), of four 1 KB records, and SavedState's after it */
 const CONFIG = 0x1fe000;
+const RECORD = 0x400;
 const SAVED_STATE = 0x1ff000;
 const SECTOR_SIZE = 0x1000;
-const isConfigWrite = (op: FlashOp) => op.offset === CONFIG;
+const isConfigWrite = (op: FlashOp) => op.offset >= CONFIG && op.offset < CONFIG + SECTOR_SIZE;
 
 /** A network the build doesn't know (secrets.example.h has SSID_1 and SSID_2) */
 const CHURCH = { ssid: "St. Paul's WiFi", password: 'a "quoted" passphrase' };
@@ -47,6 +49,7 @@ interface Shown {
   id: string;
   firmware: string;
   server: string;
+  nextServer: string;
   networks: string[];
   secret: boolean;
 }
@@ -56,18 +59,22 @@ function show(emu: Emulator): Shown {
   assert.match(reply, /^#ok \{/);
   const shown: unknown = JSON.parse(reply.slice("#ok ".length));
   assert.ok(shown && typeof shown === "object");
-  assert.deepEqual(Object.keys(shown), ["id", "firmware", "server", "networks", "secret"]);
+  assert.deepEqual(Object.keys(shown), [
+    "id",
+    "firmware",
+    "server",
+    "nextServer",
+    "networks",
+    "secret",
+  ]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its keys are checked
   return shown as Shown;
 }
 
-/** Every flash erase and program from now on (with no power cut armed). */
+/** Every flash erase and program from now on. */
 function flashOps(emu: Emulator) {
   const ops: FlashOp[] = [];
-  emu.board.cutPowerDuring(Infinity, (op) => {
-    ops.push(op);
-    return false;
-  });
+  emu.board.on("flash", (op) => ops.push(op));
   return ops;
 }
 
@@ -78,7 +85,9 @@ function savedState(emu: Emulator) {
 /** Reboots with the console's command; returns the serial index from the new boot. */
 function reboot(emu: Emulator) {
   assert.equal(command(emu, "reboot"), "#ok");
-  return emu.waitForSerial("eHymnboard starting", 10_000, emu.serial.length);
+  const at = emu.waitForSerial("eHymnboard starting", 10_000, emu.serial.length);
+  emu.waitForSerial("Rebooted from the console", 5_000, at);
+  return at;
 }
 
 test("joins a network set over USB, with no reboot, and keeps it across reboots", () => {
@@ -89,6 +98,7 @@ test("joins a network set over USB, with no reboot, and keeps it across reboots"
     id: "0000000000000000",
     firmware: show(emu).firmware,
     server: "hymnboard.sonrise.io",
+    nextServer: "hymnboard.sonrise.io",
     networks: [],
     secret: false,
   });
@@ -113,6 +123,12 @@ test("joins a network set over USB, with no reboot, and keeps it across reboots"
   emu.run(30_000);
   assert.equal(emu.displays.length, 3, "no panel redrew");
   assert.deepEqual(savedState(emu), before);
+
+  // A reboot asked for isn't reported as a crash
+  const booted = emu.net.requests.filter((r) => r.path === "/device_booted");
+  assert.equal(booted.length, 2);
+  assert.equal(booted.at(-1)?.query.watchdog_caused_reboot, "0");
+  assert.equal(count(emu, "Rebooted due to watchdog timeout"), 0);
 
   // The passphrase never comes back out: not in the log, not from show
   assert.ok(!emu.serial.includes("quoted"), "the passphrase isn't logged");
@@ -170,13 +186,17 @@ test("talks to the server set over USB after a reboot, and back to the build's",
   const before = savedState(emu);
 
   assert.equal(command(emu, "server preview.example.test"), "#ok");
-  assert.equal(show(emu).server, "preview.example.test");
+  // ...from the next boot
+  assert.equal(show(emu).server, "hymnboard.sonrise.io");
+  assert.equal(show(emu).nextServer, "preview.example.test");
   let at = reboot(emu);
   emu.waitForSerial("Config: 0 network(s), server preview.example.test", 10_000, at);
   emu.waitForSerial("WS: DNS lookup of preview.example.test failed", 60_000, at);
   assert.equal(count(emu, "DNS lookup of hymnboard.sonrise.io"), 0);
+  assert.equal(show(emu).server, "preview.example.test");
 
-  assert.equal(command(emu, "server"), "#ok");
+  assert.equal(command(emu, "server"), "#err usage: server <host> | server default");
+  assert.equal(command(emu, "server default"), "#ok");
   at = reboot(emu);
   emu.waitForSerial("WS: live", 60_000, at);
   emu.run(30_000);
@@ -192,14 +212,22 @@ test("takes a secret, refuses bad commands, and writes flash only for changes", 
   for (const [line, reply] of [
     ["wifi add Church short", "#err a passphrase is 8 to 63 characters"],
     ["wifi remove Nowhere", "#err no such network"],
-    ["server bad/host", "#err a host name is letters, digits, dots and hyphens"],
+    [
+      "server hymnboard.sonrise.io.",
+      "#err a host name is labels of letters, digits and inner hyphens, between dots",
+    ],
     ["secret 1234", "#err a secret is 64 hex digits"],
     ['wifi add "Church password1', "#err unbalanced quote or bad escape"],
     ["format", "#err unknown command: try wifi, server, secret, show or reboot"],
-    ["x".repeat(300), "#err line too long"],
   ]) {
     assert.equal(command(emu, line), reply, line);
   }
+  // More than the USB FIFO takes at once
+  emu.typeSerial("x".repeat(500));
+  emu.run(100);
+  assert.equal(command(emu, "x".repeat(100)), "#err line too long");
+  // Edits that change nothing
+  assert.equal(command(emu, "server default"), "#ok");
   show(emu);
   assert.deepEqual(ops.filter(isConfigWrite), [], "refusals and show write nothing");
 
@@ -207,32 +235,70 @@ test("takes a secret, refuses bad commands, and writes flash only for changes", 
   assert.equal(command(emu, `secret ${secret}`), "#ok");
   assert.equal(show(emu).secret, true);
   assert.ok(!emu.serial.includes(secret.slice(2)), "the secret never comes back out");
+  assert.equal(command(emu, `secret ${secret}`), "#ok", "the same again");
   assert.deepEqual(
     ops.filter((op) => op.offset >= CONFIG && op.offset < CONFIG + 2 * SECTOR_SIZE),
-    [
-      { kind: "erase", offset: CONFIG, length: SECTOR_SIZE },
-      { kind: "program", offset: CONFIG, length: 512 },
-    ],
-    "the config's sector, once, and never SavedState's",
+    [{ kind: "program", offset: CONFIG, length: RECORD }],
+    "the config's first slot, once (the sector starts erased), and never SavedState's",
   );
   assert.equal(emu.displays.length, 3);
 });
 
-test("a power cut while saving leaves the build's settings, and the board working", () => {
+test("a power cut while saving keeps the last config", () => {
   const emu = boot();
   waitForFirstImages(emu);
+  const ops = flashOps(emu);
   assert.equal(command(emu, "server preview.example.test"), "#ok");
 
-  // The second write, part way through programming its record
-  const cut = emu.board.cutPowerDuring(2, isConfigWrite);
+  // Cut part way through writing the next slot: the last config stays
+  let cut = emu.board.cutPowerDuring(1, isConfigWrite);
   emu.typeSerial("wifi add Hall password2\n");
   emu.waitFor("the cut", cut, 10_000);
-  const at = emu.serial.length;
-  emu.waitForSerial("Config: none in flash, using the build's", 10_000, at);
-  emu.waitForSerial("Connected to SSID_1", 30_000, at);
-  emu.waitForSerial("WS: live", 60_000, at);
-  const shown = show(emu);
-  assert.equal(shown.server, "hymnboard.sonrise.io");
-  assert.deepEqual(shown.networks, []);
-  assert.equal(shown.secret, false);
+  let at = emu.serial.length;
+  emu.waitForSerial("Config: 0 network(s), server preview.example.test", 10_000, at);
+  emu.waitForSerial("WS: DNS lookup of preview.example.test failed", 60_000, at);
+
+  // Rotating through the four slots (the torn one first, so after an erase)
+  // writes three more records before the sector needs erasing again
+  for (const ssid of ["Hall", "Office", "Annex"]) {
+    assert.equal(command(emu, `wifi add ${ssid} password2`), "#ok");
+  }
+  assert.deepEqual(
+    ops.filter(isConfigWrite).map((op) => [op.kind, op.offset - CONFIG]),
+    [
+      ["program", 0],
+      ["program", RECORD],
+      ["erase", 0],
+      ["program", 0],
+      ["program", RECORD],
+      ["program", 2 * RECORD],
+    ],
+  );
+  assert.deepEqual(show(emu).networks, ["Hall", "Office", "Annex"]);
+
+  // A cut during the erase a full sector needs: this flash model erases only
+  // its first slot then, so the last config, in the fourth, stays. (A real
+  // flash could be left anywhere between; the records' CRCs catch it, and
+  // with none left whole the build's settings take over.)
+  assert.equal(command(emu, "wifi remove Annex"), "#ok");
+  cut = emu.board.cutPowerDuring(1, (op) => isConfigWrite(op) && op.kind === "erase");
+  emu.typeSerial("wifi remove Office\n");
+  emu.waitFor("the cut", cut, 10_000);
+  at = emu.serial.length;
+  emu.waitForSerial("Config: 2 network(s), server preview.example.test", 10_000, at);
+  assert.deepEqual(show(emu).networks, ["Hall", "Office"]);
+});
+
+test("won't reboot new firmware still on trial", () => {
+  const build = new OtaBuild(FIRMWARE);
+  const next = build.nextVersion("config");
+  const emu = boot();
+  emu.server.firmware = { version: next, images: build.imagesFor(next) };
+  const at = emu.waitForSerial("OTA: running newly installed firmware", 240_000);
+  assert.equal(
+    command(emu, "reboot"),
+    "#err new firmware is on trial: try again once it's committed",
+  );
+  emu.waitForSerial("OTA: firmware is healthy, committing", 120_000, at);
+  reboot(emu);
 });

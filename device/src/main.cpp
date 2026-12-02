@@ -440,6 +440,7 @@ int main()
     long_watchdog_enable(60 /* seconds */);
 
     unique_board_id = get_unique_board_id();
+    console_handle_boot();
 
     sleep_ms(3000);
 
@@ -469,7 +470,11 @@ int main()
 
     printf("Saved state version=%d, write count=%d\n", flash_saved_state->version, flash_saved_state->write_count);
 
-    if (watchdog_caused_reboot())
+    if (rebooted_from_console())
+    {
+        printf("Rebooted from the console\n");
+    }
+    else if (watchdog_caused_reboot())
     {
         printf("Rebooted due to watchdog timeout!\n");
     }
