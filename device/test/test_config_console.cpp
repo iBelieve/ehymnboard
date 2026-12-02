@@ -1,0 +1,228 @@
+#include "config_console.h"
+
+#include <string>
+
+#include <gtest/gtest.h>
+#include <rapidcheck/gtest.h>
+
+using config_console::BoardInfo;
+using config_console::handle;
+using config_console::LineReader;
+using config_console::Outcome;
+using device_config::Config;
+using device_config::Network;
+
+namespace
+{
+
+const BoardInfo INFO{"E6614103E71F8D26", "2026.12.02-abc1234", "hymnboard.sonrise.io"};
+
+Outcome run(const std::string &line, const Config &config = {})
+{
+    return handle(line, config, INFO);
+}
+
+Config one_network()
+{
+    Config config;
+    config.networks = {{"Church", "password1"}};
+    return config;
+}
+
+} // namespace
+
+TEST(LineReader, SplitsLinesAndDropsCarriageReturns)
+{
+    LineReader reader;
+    std::vector<std::string> lines;
+    for (const char c : std::string("show\r\nwifi add a b\n\n"))
+    {
+        if (auto line = reader.push(c))
+        {
+            lines.push_back(*line);
+        }
+    }
+    EXPECT_EQ(lines, (std::vector<std::string>{"show", "wifi add a b", ""}));
+}
+
+TEST(LineReader, KeepsEnoughOfALongLineToRefuseIt)
+{
+    LineReader reader;
+    for (size_t i = 0; i < 1000; i++)
+    {
+        EXPECT_FALSE(reader.push('x'));
+    }
+    const auto line = reader.push('\n');
+    ASSERT_TRUE(line);
+    EXPECT_EQ(line->length(), config_console::MAX_LINE + 1);
+    EXPECT_EQ(run(*line).reply, "#err line too long");
+    // ...and starts afresh after it
+    for (const char c : std::string("show"))
+    {
+        reader.push(c);
+    }
+    EXPECT_EQ(reader.push('\n'), "show");
+}
+
+TEST(ConfigConsole, AddsANetwork)
+{
+    const auto outcome = run(R"(wifi add "St. John's WiFi" "a \"quoted\" pass\\phrase")");
+    EXPECT_EQ(outcome.reply, "#ok");
+    ASSERT_TRUE(outcome.save);
+    EXPECT_EQ(outcome.save->networks, (std::vector<Network>{{"St. John's WiFi", R"(a "quoted" pass\phrase)"}}));
+    EXPECT_FALSE(outcome.reboot);
+}
+
+TEST(ConfigConsole, TakesUnquotedWordsAndExtraSpaces)
+{
+    const auto outcome = run("  wifi\tadd   Church   password1  ");
+    EXPECT_EQ(outcome.reply, "#ok");
+    ASSERT_TRUE(outcome.save);
+    EXPECT_EQ(outcome.save->networks, (std::vector<Network>{{"Church", "password1"}}));
+}
+
+TEST(ConfigConsole, ChangesAKnownNetworksPassphrase)
+{
+    const auto outcome = run(R"(wifi add Church "new password")", one_network());
+    ASSERT_TRUE(outcome.save);
+    EXPECT_EQ(outcome.save->networks, (std::vector<Network>{{"Church", "new password"}}));
+}
+
+TEST(ConfigConsole, RemovesANetworkButNotTheLast)
+{
+    auto config = one_network();
+    EXPECT_EQ(run("wifi remove Church", config).reply, "#err it's the only network: add another first");
+    config.networks.push_back({"Hall", "password2"});
+    const auto outcome = run(R"(wifi remove "Church")", config);
+    EXPECT_EQ(outcome.reply, "#ok");
+    ASSERT_TRUE(outcome.save);
+    EXPECT_EQ(outcome.save->networks, (std::vector<Network>{{"Hall", "password2"}}));
+}
+
+TEST(ConfigConsole, RefusalsSaveNothing)
+{
+    for (const auto *line : {"wifi add Church short", "wifi remove Nowhere", "server bad/host", "secret 1234",
+                             "wifi add", "wifi", "wifi list", "wifi add a b c"})
+    {
+        const auto outcome = run(line, one_network());
+        EXPECT_EQ(outcome.reply.rfind("#err ", 0), 0u) << line;
+        EXPECT_FALSE(outcome.save) << line;
+        EXPECT_FALSE(outcome.reboot) << line;
+    }
+}
+
+TEST(ConfigConsole, SetsAndResetsTheServer)
+{
+    auto outcome = run("server preview.example.workers.dev", one_network());
+    EXPECT_EQ(outcome.reply, "#ok");
+    ASSERT_TRUE(outcome.save);
+    EXPECT_EQ(outcome.save->host, "preview.example.workers.dev");
+    EXPECT_EQ(outcome.save->networks, one_network().networks);
+
+    for (const auto *line : {"server", "server \"\""})
+    {
+        outcome = run(line, *outcome.save);
+        ASSERT_TRUE(outcome.save) << line;
+        EXPECT_EQ(outcome.save->host, "") << line;
+    }
+}
+
+TEST(ConfigConsole, SetsTheSecret)
+{
+    const auto outcome = run("secret " + std::string(64, 'a'));
+    EXPECT_EQ(outcome.reply, "#ok");
+    ASSERT_TRUE(outcome.save);
+    ASSERT_TRUE(outcome.save->secret);
+    EXPECT_EQ((*outcome.save->secret)[0], 0xaa);
+}
+
+TEST(ConfigConsole, ShowsTheBoardWithoutItsSecrets)
+{
+    Config config;
+    config.networks = {{"Church", "password1"}, {"Say \"hi\"\x01", "password2"}};
+    config.secret = device_config::Secret{0xAB};
+    const auto outcome = run("show", config);
+    EXPECT_EQ(outcome.reply,
+              R"(#ok {"id":"E6614103E71F8D26","firmware":"2026.12.02-abc1234",)"
+              R"("server":"hymnboard.sonrise.io","networks":["Church","Say \"hi\"\u0001"],"secret":true})");
+    EXPECT_EQ(outcome.reply.find("password"), std::string::npos);
+    EXPECT_EQ(outcome.reply.find("ab0000"), std::string::npos);
+    EXPECT_FALSE(outcome.save);
+}
+
+TEST(ConfigConsole, ShowsAConfiguredServer)
+{
+    Config config;
+    config.host = "preview.example.workers.dev";
+    EXPECT_EQ(run("show", config).reply, R"(#ok {"id":"E6614103E71F8D26","firmware":"2026.12.02-abc1234",)"
+                                         R"("server":"preview.example.workers.dev","networks":[],"secret":false})");
+}
+
+TEST(ConfigConsole, Reboots)
+{
+    const auto outcome = run("reboot");
+    EXPECT_EQ(outcome.reply, "#ok");
+    EXPECT_TRUE(outcome.reboot);
+    EXPECT_FALSE(outcome.save);
+}
+
+TEST(ConfigConsole, RefusesMalformedLines)
+{
+    EXPECT_EQ(run("").reply, "#err empty command");
+    EXPECT_EQ(run("   ").reply, "#err empty command");
+    EXPECT_EQ(run("frobnicate").reply, "#err unknown command: try wifi, server, secret, show or reboot");
+    EXPECT_EQ(run("show me").reply, "#err unknown command: try wifi, server, secret, show or reboot");
+    EXPECT_EQ(run("reboot now").reply, "#err unknown command: try wifi, server, secret, show or reboot");
+    for (const auto *line :
+         {R"(wifi add "Church password1)", R"(wifi add "Chu\rch" password1)", R"(wifi add "Church"x password1)",
+          R"(wifi add Chu"rch" password1)", R"(wifi add "Church\)"})
+    {
+        EXPECT_EQ(run(line).reply, "#err unbalanced quote or bad escape") << line;
+    }
+}
+
+namespace
+{
+
+// A value as a quoted token
+std::string quote(const std::string &value)
+{
+    std::string token = "\"";
+    for (const char c : value)
+    {
+        if (c == '"' || c == '\\')
+        {
+            token.push_back('\\');
+        }
+        token.push_back(c);
+    }
+    return token + "\"";
+}
+
+} // namespace
+
+RC_GTEST_PROP(ConfigConsoleProps, AnyQuotedNetworkIsAddedAsIs, ())
+{
+    const auto ssid = *rc::gen::suchThat(rc::gen::container<std::string>(rc::gen::inRange<char>(0x20, 0x7F)),
+                                         [](const std::string &s) { return !s.empty() && s.length() <= 32; });
+    const auto passphrase =
+        *rc::gen::suchThat(rc::gen::container<std::string>(rc::gen::inRange<char>(0x20, 0x7F)),
+                           [](const std::string &s) { return s.length() >= 8 && s.length() <= 63; });
+    const auto outcome = run("wifi add " + quote(ssid) + " " + quote(passphrase));
+    RC_ASSERT(outcome.reply == "#ok");
+    RC_ASSERT(outcome.save);
+    RC_ASSERT(outcome.save->networks == (std::vector<Network>{{ssid, passphrase}}));
+}
+
+RC_GTEST_PROP(ConfigConsoleProps, AnyLineGetsOneReplyAndKeepsTheConfigValid, (const std::string &line))
+{
+    const auto config = one_network();
+    const auto outcome = run(line, config);
+    RC_ASSERT(outcome.reply.rfind("#ok", 0) == 0u || outcome.reply.rfind("#err ", 0) == 0u);
+    RC_ASSERT(outcome.reply.find('\n') == std::string::npos);
+    if (outcome.save)
+    {
+        RC_ASSERT(!outcome.save->networks.empty());
+        RC_ASSERT(device_config::decode(device_config::encode(*outcome.save).data()) == outcome.save);
+    }
+}

@@ -1,0 +1,95 @@
+/*
+ * eHymnBoard device firmware
+ * Copyright (C) 2026  Michael Spencer <sonrisesoftware@gmail.com>
+
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+// A board's own settings, kept in flash so one firmware image fits every
+// board: the WiFi networks it may join, the server it talks to and its
+// secret. Written over USB (see config_console.h) and read at boot. The
+// record and its edits are hardware independent, so they're unit tested on
+// the host; config_store.h keeps it in flash.
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace device_config
+{
+
+constexpr size_t MAX_NETWORKS = 4;
+// 802.11 SSIDs are at most 32 bytes
+constexpr size_t MAX_SSID = 32;
+// A WPA2 passphrase is 8 to 63 characters, or a 64-character hex key
+constexpr size_t MIN_PASSPHRASE = 8;
+constexpr size_t MAX_PASSPHRASE = 64;
+constexpr size_t MAX_HOST = 63;
+constexpr size_t SECRET_BYTES = 32;
+
+// The record in flash: two flash pages, ending in a CRC-32 of the rest
+constexpr size_t RECORD_BYTES = 512;
+using RecordBytes = std::array<uint8_t, RECORD_BYTES>;
+
+struct Network
+{
+    std::string ssid;
+    std::string passphrase;
+
+    bool operator==(const Network &other) const
+    {
+        return ssid == other.ssid && passphrase == other.passphrase;
+    }
+};
+
+using Secret = std::array<uint8_t, SECRET_BYTES>;
+
+struct Config
+{
+    // In the order they were added
+    std::vector<Network> networks;
+    // The server's host name; empty for the build's default
+    std::string host;
+    std::optional<Secret> secret;
+
+    bool operator==(const Config &other) const
+    {
+        return networks == other.networks && host == other.host && secret == other.secret;
+    }
+};
+
+RecordBytes encode(const Config &config);
+// Nothing if `bytes` (RECORD_BYTES of them) isn't a whole, valid record, such
+// as erased flash or a write a power cut tore
+std::optional<Config> decode(const uint8_t *bytes);
+
+// Why an edit was refused; empty if it was made
+using Refusal = std::string;
+
+// Adds a network, or changes the passphrase of one already there
+Refusal add_network(Config &config, const std::string &ssid, const std::string &passphrase);
+// Removes a network, unless it's the last: a board left with none couldn't
+// get online to be told otherwise
+Refusal remove_network(Config &config, const std::string &ssid);
+// An empty host goes back to the build's default
+Refusal set_host(Config &config, const std::string &host);
+// From 64 hex digits
+Refusal set_secret(Config &config, const std::string &hex);
+
+} // namespace device_config

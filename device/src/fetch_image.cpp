@@ -20,6 +20,7 @@
 
 #include <string>
 
+#include "config_store.h"
 #include "http_headers.h"
 #include "pico/async_context.h"
 #include "pico/cyw43_arch.h"
@@ -142,7 +143,7 @@ FetchImageResult fetch_image(int image, std::string &etag, bool redraw)
 
     cyw43_arch_lwip_begin();
     const auto ret =
-        httpc_get_file_dns(SERVER_HOST, SERVER_PORT, path.c_str(), &settings, on_http_data_received, &req, nullptr);
+        httpc_get_file_dns(server_host(), SERVER_PORT, path.c_str(), &settings, on_http_data_received, &req, nullptr);
     cyw43_arch_lwip_end();
     running = ret == ERR_OK;
 

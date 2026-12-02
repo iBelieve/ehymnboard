@@ -143,6 +143,10 @@ export class Board {
     reboot: new Set(),
   };
   serial = "";
+  /** The host's end of the USB serial port, while the firmware has one. */
+  #cdc?: USBCDC;
+  /** The firmware's waiting OUT (host to device) read, held until there's something to send. */
+  #pendingRead?: () => void;
   boots = 0;
   flashWrites = 0;
   /** REASON for the watchdog reset run() should do next, or 0. */
@@ -280,10 +284,21 @@ export class Board {
    */
   attachSerial(mcu: RP2040) {
     const cdc = new USBCDC(mcu.usbCtrl);
-    // USBCDC answers every OUT (host to device) poll at once with zero bytes,
-    // so TinyUSB re-arms the endpoint every 10 us and the CPU never sleeps.
-    // Nothing is ever typed at the firmware, so NAK them like a real host.
-    mcu.usbCtrl.onEndpointRead = () => {};
+    this.#cdc = cdc;
+    this.#pendingRead = undefined;
+    // USBCDC answers every OUT (host to device) poll at once, with zero bytes
+    // if nothing was typed, so TinyUSB would re-arm the endpoint every 10 us
+    // and the CPU never sleep. Like a real host, NAK them (hold the read)
+    // until typeSerial() has something to send.
+    const answer = mcu.usbCtrl.onEndpointRead;
+    mcu.usbCtrl.onEndpointRead = (endpoint, size) => {
+      const read = () => answer?.(endpoint, size);
+      if (cdc.txFIFO.itemCount > 0) {
+        read();
+      } else {
+        this.#pendingRead = read;
+      }
+    };
     cdc.onSerialData = (bytes) => {
       const text = new TextDecoder().decode(bytes);
       this.serial += text;
@@ -293,6 +308,28 @@ export class Board {
       this.attachSerial(mcu);
       mcu.usbCtrl.resetDevice();
     };
+  }
+
+  /**
+   * Types `text` at the firmware over USB serial, as a terminal or the
+   * admin's Web Serial page would. Lost if the firmware reboots before
+   * reading it, as on a real board.
+   */
+  typeSerial(text: string) {
+    const cdc = this.#cdc;
+    if (!cdc) {
+      throw new Error("the firmware has no USB serial port yet");
+    }
+    const bytes = new TextEncoder().encode(text);
+    if (cdc.txFIFO.itemCount + bytes.length > cdc.txFIFO.size) {
+      throw new Error(`typed ${bytes.length} bytes, more than the USB FIFO has room for`);
+    }
+    for (const byte of bytes) {
+      cdc.sendSerialByte(byte);
+    }
+    const read = this.#pendingRead;
+    this.#pendingRead = undefined;
+    read?.();
   }
 
   /**

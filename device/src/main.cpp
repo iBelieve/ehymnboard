@@ -18,6 +18,8 @@
 
 #include "board_link.h"
 #include "board_messages.h"
+#include "config_store.h"
+#include "console.h"
 #include "fetch_image.h"
 #include "firmware_version.h"
 #include "healthchecks.h"
@@ -348,7 +350,7 @@ static void act(ConnectionPolicy &policy, BoardLink &link, uint64_t now)
     case ConnectionPolicy::Action::CONNECT: {
         printf("WS: connecting...\n");
         const auto path = build_request_path("/ws", current_device_status()) + "&proto=1";
-        if (!link.client().connect(SERVER_HOST, SERVER_PORT, path, server_tls_allocator()))
+        if (!link.client().connect(server_host(), SERVER_PORT, path, server_tls_allocator()))
         {
             policy.on_closed(now);
         }
@@ -448,6 +450,9 @@ int main()
     printf("WARNING: test build, trusts the emulator's test CA: don't run it on a board\n");
 #endif
 
+    // Before anything talks to the server or takes a console command
+    config_load();
+
     if (!flash_saved_state->is_valid())
     {
         printf("Flash saved state is invalid, resetting...\n");
@@ -542,6 +547,6 @@ int main()
 
         ota_loop(board.policy.state() == ConnectionPolicy::State::LIVE, board.offered_version);
 
-        sleep_ms(LOOP_MS);
+        console_sleep_ms(LOOP_MS);
     }
 }
