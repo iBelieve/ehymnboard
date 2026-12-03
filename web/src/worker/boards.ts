@@ -1,0 +1,117 @@
+// The boards this server knows: a record each in the HymnBoard Durable
+// Object (the `boards` table, see migrations.ts), with its name, its place
+// in the admin's list, its healthchecks.io check and the SHA-256 of its
+// secret. Only these boards, and the deploy's EXTRA_DEVICE_IDS (the e2e
+// tests' emulated board), may open a socket.
+//
+// A board's secret is 32 random bytes it keeps in its config sector (see
+// device/src/device_config.h) and sends on its socket's upgrade as
+// `Authorization: Bearer <64 hex digits>`, always over TLS with the
+// certificate checked. The server keeps only the hash. A board gets one by
+// setup over USB (the admin's "Set up a board", which writes the secret this
+// server makes), or, for a board that had none, by trust on first use: the
+// first secret a known board without one sends is taken as its own (the
+// Hymn Boards page shows when, and "Reset secret" undoes a wrong one). From
+// then on a socket with another secret is refused, and so is one with none
+// once Flagship's require-board-secret flag is on for that board.
+
+/** A board's id, as the firmware sends it: the flash chip's unique id. */
+export const BOARD_ID_PATTERN = /^[0-9A-F]{16}$/;
+
+/** Longest board name the admin takes. */
+export const MAX_BOARD_NAME = 60;
+
+/** A board's record, as stored. */
+export type BoardRecord = {
+  id: string;
+  name: string;
+  position: number;
+  healthcheck_url: string | null;
+  secret_hash: string | null;
+  /** When the board got its secret, and how: "setup" or "enrolled". */
+  secret_set_at: string | null;
+  secret_set_by: string | null;
+};
+
+/** A secret as a board sends it: 32 bytes in hex. */
+const SECRET_PATTERN = /^[0-9a-fA-F]{64}$/;
+
+/** The secret in a socket upgrade's `Authorization: Bearer`, if it has one. */
+export function bearerSecret(header: string | null): string | undefined {
+  const secret = /^Bearer\s+(\S+)$/i.exec(header ?? "")?.[1];
+  return secret !== undefined && SECRET_PATTERN.test(secret) ? secret.toLowerCase() : undefined;
+}
+
+/** A new secret, in hex, as "Set up a board" writes it to a board. */
+export function newSecret(): string {
+  return toHex(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+/** What's stored of a secret: the SHA-256 of its 32 bytes, in hex. */
+export async function hashSecret(secret: string): Promise<string> {
+  const bytes = new Uint8Array(secret.match(/../g)?.map((byte) => Number.parseInt(byte, 16)) ?? []);
+  return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+}
+
+/** Whether two hashes are equal, in time that doesn't depend on where they differ. */
+export function sameHash(a: string, b: string): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  let differences = 0;
+  for (let i = 0; i < a.length; i++) {
+    differences |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return differences === 0;
+}
+
+/** A healthchecks.io ping URL, or why it isn't one. */
+export function healthcheckUrlError(url: string): string | undefined {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" ? undefined : "A healthcheck URL is https://";
+  } catch {
+    return "Not a URL";
+  }
+}
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// Like the Flask server: don't let a slow healthchecks.io hold a request open.
+const HEALTHCHECK_TIMEOUT_MS = 10_000;
+
+/**
+ * Whether this server is the one the boards' healthchecks.io checks belong
+ * to: HEALTHCHECKS=on in the production Worker (wrangler.jsonc), never in
+ * previews, `pnpm dev` (vite.config.ts) or the e2e tests' server. The Worker
+ * tests turn it on too, with fetch stubbed.
+ */
+export function healthchecksOn(env: { HEALTHCHECKS?: string }): boolean {
+  return env.HEALTHCHECKS === "on";
+}
+
+/**
+ * Pings a board's healthchecks.io check, `url` from its record. path is ""
+ * (success), "/log" or "/failure". Failures are logged, never thrown.
+ */
+export async function pingHealthcheck(
+  board: { id: string; healthcheck_url: string | null } | undefined,
+  path: "" | "/log" | "/failure",
+  data: string,
+): Promise<void> {
+  if (!board?.healthcheck_url) {
+    console.log(`Warning: No healthcheck URL found for ${board?.id}`);
+    return;
+  }
+  try {
+    await fetch(board.healthcheck_url + path, {
+      method: "POST",
+      body: data,
+      signal: AbortSignal.timeout(HEALTHCHECK_TIMEOUT_MS),
+    });
+  } catch {
+    console.log(`Warning: Healthcheck ping failed for ${board.id}`);
+  }
+}

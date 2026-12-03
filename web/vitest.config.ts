@@ -41,6 +41,7 @@ export default defineConfig({
             "test/worker.test.ts",
             "test/migrations.test.ts",
             "test/websocket.test.ts",
+            "test/boards.test.ts",
             "test/accounts.test.ts",
             "test/account-migrations.test.ts",
           ],

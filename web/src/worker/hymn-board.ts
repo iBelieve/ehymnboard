@@ -2,9 +2,23 @@ import { DurableObject } from "cloudflare:workers";
 import { getFont } from "../shared/font";
 import { renderScreen } from "../shared/render";
 import { EMPTY_LINES, isLines, linesForScreen, SCREEN_COUNT, type Lines } from "../shared/screen";
-import type { Device, DeviceStatusParams, FirmwareInfo } from "../shared/api";
-import { getDeviceName, healthchecksOn, pingHealthcheck } from "./devices";
-import { partialRefreshFor } from "./flags";
+import type {
+  BoardLabel,
+  Device,
+  DeviceStatusParams,
+  DeviceWithName,
+  FirmwareInfo,
+} from "../shared/api";
+import {
+  bearerSecret,
+  hashSecret,
+  healthchecksOn,
+  newSecret,
+  pingHealthcheck,
+  sameHash,
+  type BoardRecord,
+} from "./boards";
+import { partialRefreshFor, requireBoardSecretFor } from "./flags";
 import { migrate } from "./migrations";
 import { REDRAW_HOUR, redrawDue, redrawTimeZone } from "./redraw";
 
@@ -85,10 +99,11 @@ type ScreenRow = StoredScreen & { id: number };
 type FirmwareRow = FirmwareInfo & { image: ArrayBuffer };
 
 export type ImageResult =
-  | { status: 304; etag: string }
+  | { status: 304; etag: string; board: BoardLabel }
   | {
       status: 200;
       etag: string;
+      board: BoardLabel;
       buffer: ArrayBuffer;
       /** True only on the download that newly flags the board as stuck. */
       etagStuck: boolean;
@@ -208,9 +223,10 @@ export class HymnBoard extends DurableObject<Env> {
       etagStuck = this.trackDownload(status.device_id, id, updated ? screen.etag : undefined, now);
     }
 
+    const board = this.labelOf(status.device_id);
     return updated || redrawn
-      ? { status: 200, etag: screen.etag, buffer: screen.buffer, etagStuck, redraw: redrawn }
-      : { status: 304, etag: screen.etag };
+      ? { status: 200, etag: screen.etag, buffer: screen.buffer, etagStuck, redraw: redrawn, board }
+      : { status: 304, etag: screen.etag, board };
   }
 
   /**
@@ -277,7 +293,8 @@ export class HymnBoard extends DurableObject<Env> {
     return update.rowsWritten > 0;
   }
 
-  updateDevice(id: string, fields: Partial<Omit<Device, "id">>): void {
+  /** Updates what a board reported; returns how it's known, for the logs. */
+  updateDevice(id: string, fields: Partial<Omit<Device, "id">>): BoardLabel {
     // Only overwrite the fields that were given, like the Flask server did.
     const entries = Object.entries(fields).filter(
       (entry): entry is [string, string | number] =>
@@ -292,13 +309,157 @@ export class HymnBoard extends DurableObject<Env> {
         id,
       );
     }
+    return this.labelOf(id);
+  }
+
+  /**
+   * A board's record; for one of the deploy's EXTRA_DEVICE_IDS without one, a
+   * stand-in named by its id; undefined for any other board.
+   */
+  private boardRecord(id: string): BoardRecord | undefined {
+    const row = this.sql.exec<BoardRecord>("SELECT * FROM boards WHERE id = ?", id).toArray()[0];
+    if (row) {
+      return row;
+    }
+    const extra = (this.env.EXTRA_DEVICE_IDS ?? "").split(",").map((extraId) => extraId.trim());
+    return extra.includes(id)
+      ? {
+          id,
+          name: id,
+          position: Number.MAX_SAFE_INTEGER,
+          healthcheck_url: null,
+          secret_hash: null,
+          secret_set_at: null,
+          secret_set_by: null,
+        }
+      : undefined;
+  }
+
+  /** How the logs and healthchecks know a board (by its id if it has no record). */
+  labelOf(id: string | undefined): BoardLabel {
+    const record = id === undefined ? undefined : this.boardRecord(id);
+    return {
+      id: id ?? "unknown",
+      name: record?.name ?? id ?? "unknown",
+      healthcheck_url: record?.healthcheck_url ?? null,
+    };
+  }
+
+  private nameOf(id: string): string {
+    return this.labelOf(id).name;
+  }
+
+  /**
+   * Sets a board up (the admin's "Set up a board"): makes its record, or
+   * renames it, and gives it a new secret, which is returned for the page to
+   * write to the board. The board's old secret, if any, stops working.
+   */
+  async setUpBoard(id: string, name: string): Promise<string> {
+    const secret = newSecret();
+    const hash = await hashSecret(secret);
+    this.sql.exec(
+      `INSERT INTO boards (id, name, position, secret_hash, secret_set_at, secret_set_by)
+       VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM boards), ?, ?, 'setup')
+       ON CONFLICT (id) DO UPDATE SET name = excluded.name, secret_hash = excluded.secret_hash,
+         secret_set_at = excluded.secret_set_at, secret_set_by = excluded.secret_set_by`,
+      id,
+      name,
+      hash,
+      new Date().toISOString(),
+    );
+    console.log(`Board set up: ${name} (${id})`);
+    return secret;
+  }
+
+  /** Changes a board's name or healthchecks.io URL. Whether it has a record. */
+  updateBoard(id: string, changes: { name?: string; healthcheck_url?: string | null }): boolean {
+    if (!this.sql.exec("SELECT 1 FROM boards WHERE id = ?", id).toArray()[0]) {
+      return false;
+    }
+    if (changes.name !== undefined) {
+      this.sql.exec("UPDATE boards SET name = ? WHERE id = ?", changes.name, id);
+    }
+    if (changes.healthcheck_url !== undefined) {
+      this.sql.exec(
+        "UPDATE boards SET healthcheck_url = ? WHERE id = ?",
+        changes.healthcheck_url,
+        id,
+      );
+    }
+    return true;
+  }
+
+  /**
+   * Forgets a board's secret, so the next one it sends is taken as its own
+   * (to undo a wrong enrollment). Whether it has a record.
+   */
+  resetSecret(id: string): boolean {
+    const update = this.sql.exec(
+      `UPDATE boards SET secret_hash = NULL, secret_set_at = NULL, secret_set_by = NULL
+       WHERE id = ?`,
+      id,
+    );
+    update.toArray();
+    if (update.rowsWritten === 0) {
+      return false;
+    }
+    console.log(`Secret reset: ${this.nameOf(id)} (${id})`);
+    return true;
+  }
+
+  /**
+   * Why a board's socket is refused for the secret it sent (none, or one
+   * from its upgrade's Authorization), or undefined if it may connect. A
+   * board without a secret takes the one it sends as its own.
+   */
+  private async secretRefusal(
+    record: BoardRecord,
+    secret: string | undefined,
+  ): Promise<string | undefined> {
+    if (secret !== undefined) {
+      const hash = await hashSecret(secret);
+      if (record.secret_hash === null) {
+        return this.enroll(record, hash) ? undefined : "another secret was enrolled first";
+      }
+      return sameHash(hash, record.secret_hash) ? undefined : "its secret is wrong";
+    }
+    const required = await requireBoardSecretFor(this.env.FLAGS, record.id, record.name);
+    return required === true
+      ? "it sent no secret, and require-board-secret is on for it"
+      : undefined;
+  }
+
+  /**
+   * Takes the secret (`hash`) a board without one sent as its own. Whether
+   * it's the board's secret now (another socket's may have got there first).
+   */
+  private enroll(record: BoardRecord, hash: string): boolean {
+    // A board from EXTRA_DEVICE_IDS gets a record of its own
+    this.sql.exec(
+      `INSERT INTO boards (id, name, position, secret_hash, secret_set_at, secret_set_by)
+       VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM boards), ?, ?, 'enrolled')
+       ON CONFLICT (id) DO UPDATE SET secret_hash = excluded.secret_hash,
+         secret_set_at = excluded.secret_set_at, secret_set_by = excluded.secret_set_by
+       WHERE boards.secret_hash IS NULL`,
+      record.id,
+      record.name,
+      hash,
+      new Date().toISOString(),
+    );
+    const stored = this.boardRecord(record.id)?.secret_hash;
+    if (stored !== hash) {
+      return false;
+    }
+    console.log(`Board enrolled its secret: ${record.name} (${record.id})`);
+    this.ctx.waitUntil(this.ping(record.id, "/log", "Enrolled its secret"));
+    return true;
   }
 
   /**
    * Every board the server has heard from, with whether its socket is live.
    * A live board's last ping counts as seeing it.
    */
-  getDevices(): (Device & { live: boolean; partial_refresh: boolean })[] {
+  getDevices(): DeviceWithName[] {
     // While the admin is open it asks every 10 seconds, so after a deploy the
     // old sockets go soon; with nobody there, the alarm closes them
     this.closeOutdatedSockets();
@@ -314,9 +475,20 @@ export class HymnBoard extends DurableObject<Env> {
         }
       }
     }
-    return this.sql
-      .exec<Device>("SELECT * FROM devices")
-      .toArray()
+    const records = new Map(
+      this.sql
+        .exec<BoardRecord>("SELECT * FROM boards")
+        .toArray()
+        .map((record) => [record.id, record]),
+    );
+    const devices = this.sql.exec<Device>("SELECT * FROM devices").toArray();
+    // A board set up that hasn't been heard from yet
+    for (const id of records.keys()) {
+      if (!devices.some((device) => device.id === id)) {
+        devices.push(neverSeen(id));
+      }
+    }
+    return devices
       .map((device) => {
         const pinged = seen.get(device.id);
         const stored = device.last_seen ? Date.parse(device.last_seen) : 0;
@@ -324,13 +496,20 @@ export class HymnBoard extends DurableObject<Env> {
           pinged !== undefined && pinged > stored
             ? new Date(pinged).toISOString()
             : device.last_seen;
+        const record = records.get(device.id);
         return {
           ...device,
           last_seen: lastSeen,
           live: pinged !== undefined,
           partial_refresh: partial.has(device.id),
+          name: record?.name ?? device.id,
+          known: record !== undefined,
+          secret_set_at: record?.secret_hash ? record.secret_set_at : null,
+          secret_set_by: record?.secret_hash ? secretSetBy(record.secret_set_by) : null,
+          healthcheck_url: record?.healthcheck_url ?? null,
         };
-      });
+      })
+      .toSorted((a, b) => positionOf(records.get(a.id)) - positionOf(records.get(b.id)));
   }
 
   getFirmwareInfo(): FirmwareInfo | null {
@@ -341,7 +520,12 @@ export class HymnBoard extends DurableObject<Env> {
     );
   }
 
-  getFirmwareImage(): FirmwareRow | null {
+  /** The firmware image, and how the board asking for it is known. */
+  getFirmwareImage(deviceId?: string): { firmware: FirmwareRow | null; board: BoardLabel } {
+    return { firmware: this.firmwareRow(), board: this.labelOf(deviceId) };
+  }
+
+  private firmwareRow(): FirmwareRow | null {
     return this.sql.exec<FirmwareRow>("SELECT * FROM firmware WHERE id = 1").toArray()[0] ?? null;
   }
 
@@ -383,7 +567,20 @@ export class HymnBoard extends DurableObject<Env> {
     const writes = url.searchParams.get("saved_state_writes");
     const now = Date.now();
     const colo = coloOf(request);
-    const name = getDeviceName(deviceId);
+    const record = this.boardRecord(deviceId);
+    if (!record) {
+      console.log(`Refusing a socket from unknown device ${deviceId}`);
+      return new Response("Unknown device\n", { status: 403 });
+    }
+    const { name } = record;
+    const refusal = await this.secretRefusal(
+      record,
+      bearerSecret(request.headers.get("Authorization")),
+    );
+    if (refusal !== undefined) {
+      console.log(`Refusing a socket from ${name} (${deviceId}): ${refusal}`);
+      return new Response("Refused\n", { status: 403 });
+    }
 
     for (const old of this.openSockets(deviceId)) {
       // Still open here means the board's old connection died without the
@@ -420,7 +617,7 @@ export class HymnBoard extends DurableObject<Env> {
     // Off if Flagship can't say: the board's next update is then a full one,
     // which is always safe (its old socket, which would say, is usually gone)
     const ticket = ++this.lastStateTicket;
-    const partial = (await partialRefreshFor(this.env.FLAGS, deviceId)) ?? false;
+    const partial = (await partialRefreshFor(this.env.FLAGS, deviceId, name)) ?? false;
     this.sendState(server, await this.stateMessage(), partial, ticket);
     if ((await this.ctx.storage.getAlarm()) === null) {
       await this.ctx.storage.setAlarm(now + HEALTH_INTERVAL_MS);
@@ -466,7 +663,11 @@ export class HymnBoard extends DurableObject<Env> {
     if (!attachment) {
       return undefined;
     }
-    const partial = await partialRefreshFor(this.env.FLAGS, attachment.deviceId);
+    const partial = await partialRefreshFor(
+      this.env.FLAGS,
+      attachment.deviceId,
+      this.nameOf(attachment.deviceId),
+    );
     // Read again after the wait: a broadcast may have told it since
     return partial ?? attachmentOf(ws)?.partialRefresh;
   }
@@ -497,7 +698,7 @@ export class HymnBoard extends DurableObject<Env> {
       ws.serializeAttachment({ ...attachment, partialRefresh: partial } satisfies SocketAttachment);
       const { deviceId } = attachment;
       console.log(
-        `Partial refresh ${partial ? "on" : "off"} for ${getDeviceName(deviceId)} (${deviceId})`,
+        `Partial refresh ${partial ? "on" : "off"} for ${this.nameOf(deviceId)} (${deviceId})`,
       );
     }
   }
@@ -595,7 +796,7 @@ export class HymnBoard extends DurableObject<Env> {
     const zone = redrawTimeZone(timeZone);
     const unknown = zone === timeZone ? "" : `, as ${timeZone ?? "its own"} isn't known`;
     console.log(
-      `Asked ${getDeviceName(deviceId)} (${deviceId}) to redraw its panels (after ${REDRAW_HOUR} AM ${zone}${unknown})`,
+      `Asked ${this.nameOf(deviceId)} (${deviceId}) to redraw its panels (after ${REDRAW_HOUR} AM ${zone}${unknown})`,
     );
   }
 
@@ -621,9 +822,13 @@ export class HymnBoard extends DurableObject<Env> {
   }
 
   /** Pings the board's healthchecks.io check, when HEALTHCHECKS=on. */
-  private async ping(...args: Parameters<typeof pingHealthcheck>): Promise<void> {
+  private async ping(
+    deviceId: string,
+    path: "" | "/log" | "/failure",
+    data: string,
+  ): Promise<void> {
     if (healthchecksOn(this.env)) {
-      await pingHealthcheck(...args);
+      await pingHealthcheck(this.labelOf(deviceId), path, data);
     }
   }
 
@@ -678,7 +883,7 @@ export class HymnBoard extends DurableObject<Env> {
       // Already closed: no other event can come for it
     }
     const { deviceId } = attachment;
-    const name = getDeviceName(deviceId);
+    const name = this.nameOf(deviceId);
     console.log(
       `Device socket closed (${why}): ${name} (${deviceId}), ${this.describe(ws, Date.now())}`,
     );
@@ -699,6 +904,34 @@ export class HymnBoard extends DurableObject<Env> {
       buffer,
     );
   }
+}
+
+function secretSetBy(by: string | null): "setup" | "enrolled" | null {
+  return by === "setup" || by === "enrolled" ? by : null;
+}
+
+/** A board's place in the admin's list: those without a record first, as before. */
+function positionOf(record: BoardRecord | undefined): number {
+  return record?.position ?? -1;
+}
+
+/** A board with a record that hasn't been heard from. */
+function neverSeen(id: string): Device {
+  return {
+    id,
+    saved_state_writes: null,
+    last_seen: null,
+    last_updated_at: null,
+    booted_at: null,
+    firmware_version: null,
+    ota_status: null,
+    ota_version: null,
+    ota_at: null,
+    etag_stuck_at: null,
+    connected_at: null,
+    disconnected_at: null,
+    shown_etags: null,
+  };
 }
 
 function attachmentOf(ws: WebSocket): SocketAttachment | undefined {

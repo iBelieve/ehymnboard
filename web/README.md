@@ -11,7 +11,7 @@ Cloudflare as the Worker `hymnboard`, at `hymnboard.sonrise.io` (see
 
 | Path          | What it is                                                                                                   |
 | ------------- | ------------------------------------------------------------------------------------------------------------ |
-| `src/worker/` | Hono routes (`index.ts`), the `HymnBoard` Durable Object, device names and healthchecks.io pings             |
+| `src/worker/` | Hono routes (`index.ts`), the `HymnBoard` Durable Object, board records and healthchecks.io pings            |
 | `src/client/` | The React admin: line editor, live board preview, the Hymn Boards status page                                |
 | `src/shared/` | Code both sides run: screen geometry, API types, and the 1-bit text rasterizer (opentype.js + scanline fill) |
 | `test/`       | Rasterizer tests against reference screens (`fixtures/render/`) and endpoint tests in the Workers runtime    |
@@ -34,9 +34,9 @@ so it can be evicted between changes while the sockets stay
 open: the runtime answers the boards' `ping` with `pong` itself
 (`setWebSocketAutoResponse`), and each socket's board ID is in its
 attachment. Applying lines or uploading firmware sends every board the new
-`state`. Only the boards in `src/worker/devices.ts` may connect (403
-otherwise), plus any in `EXTRA_DEVICE_IDS` (comma separated, for the e2e
-tests' emulated board; leave it unset in production). While any board is
+`state`. Only boards with a record may connect (403 otherwise), plus any in
+`EXTRA_DEVICE_IDS` (comma separated, for the e2e tests' emulated board;
+leave it unset in production); see "Boards and their secrets" below. While any board is
 connected, an alarm every 10 minutes pings each live board's
 healthchecks.io check and closes sockets that stopped pinging. The first
 alarm between 3 AM and 5 AM in a board's time zone (the one Cloudflare places
@@ -56,6 +56,34 @@ too (pings need `HEALTHCHECKS=on`, which the production
 Worker and the Worker tests (with `fetch` mocked) set, and previews,
 `pnpm dev` and the e2e tests' server don't), and the admin's Hymn Boards page
 (`#boards`) shows each board as Live or Offline.
+
+## Boards and their secrets
+
+Each board the server knows has a record in the `HymnBoard` Durable Object
+(the `boards` table, `src/worker/boards.ts`): its name, its place on the Hymn
+Boards page, its healthchecks.io check, and the SHA-256 of its secret. The
+first two boards' records came from the old `devices.ts`.
+
+A board's secret is 32 random bytes in its flash (see
+[device/README.md](../device/README.md#board-config)), sent on its socket's
+upgrade as `Authorization: Bearer <64 hex digits>`, over TLS. A board gets a
+secret in one of two ways:
+
+- Set up over USB: `POST /api/boards` with `{ "id", "name" }`, which the
+  admin's "Set up a board" page calls, makes or renames the record and
+  answers a new secret for the page to write to the board.
+- Trust on first use: the first secret a known board without one sends
+  becomes its own. The Hymn Boards page shows when, and an admin's "Reset
+  secret" (`POST /api/boards/<id>/reset-secret`) forgets it, so the board's
+  next secret is taken instead.
+
+From then on a socket with another secret is refused. One with none
+(firmware from before secrets) is refused only once Flagship's
+`require-board-secret` flag is on for that board. If Flagship can't answer,
+the board may connect. An admin can rename a board or change its
+healthchecks.io check, or remove it with `null`, with
+`PATCH /api/boards/<id>` (`{ "name", "healthcheck_url" }`), for example with
+`curl` and an API key.
 
 ## Development
 

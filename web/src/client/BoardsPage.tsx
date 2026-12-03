@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
-import type { BoardState, DeviceWithName } from "../shared/api";
-import { fetchState } from "./api";
+import type { BoardState, DeviceWithName, Viewer } from "../shared/api";
+import { fetchState, resetSecret } from "./api";
 import { prettyDate } from "./prettyDate";
 import { Section, SettingsPage } from "./Settings";
 
 const REFRESH_MS = 10_000;
 
 /** Every board's status in a table, refreshed every 10 s. */
-export function BoardsPage() {
+export function BoardsPage({ viewer }: { viewer: Viewer }) {
   const [state, setState] = useState<BoardState>();
   const [error, setError] = useState<string>();
   // The times are relative to this: reset with each refresh, so new times
@@ -52,7 +52,25 @@ export function BoardsPage() {
         {state && state.devices.length === 0 && (
           <p className="opacity-75">No boards have checked in yet.</p>
         )}
-        {state && state.devices.length > 0 && <BoardTable devices={state.devices} now={now} />}
+        {state && state.devices.length > 0 && (
+          <BoardTable
+            devices={state.devices}
+            now={now}
+            // Admins can reset a board's secret
+            onReset={
+              viewer.role === "admin"
+                ? (id) =>
+                    resetSecret(id).then(
+                      (next) => {
+                        setState(next);
+                        setError(undefined);
+                      },
+                      (e: unknown) => setError(String(e)),
+                    )
+                : undefined
+            }
+          />
+        )}
         {state?.firmware && (
           <p className="mt-4 text-sm opacity-75">
             Latest firmware {state.firmware.version} (uploaded{" "}
@@ -76,7 +94,15 @@ const STACKED_ON_PHONES = [
   "max-sm:[&_td[data-label]]:before:opacity-60 max-sm:[&_td[data-label]]:before:content-[attr(data-label)]",
 ].join(" ");
 
-function BoardTable({ devices, now }: { devices: DeviceWithName[]; now: Date }) {
+function BoardTable({
+  devices,
+  now,
+  onReset,
+}: {
+  devices: DeviceWithName[];
+  now: Date;
+  onReset?: (id: string) => Promise<void>;
+}) {
   return (
     // On a phone each board is a block of labelled lines instead, since six
     // columns don't fit across one.
@@ -100,6 +126,7 @@ function BoardTable({ devices, now }: { devices: DeviceWithName[]; now: Date }) 
                 {device.name !== device.id && (
                   <div className="font-mono text-xs opacity-60">{device.id}</div>
                 )}
+                {device.known && <Secret device={device} now={now} onReset={onReset} />}
               </td>
               <td data-label="Status">
                 <Status device={device} now={now} />
@@ -176,6 +203,65 @@ function Status({ device, now }: { device: DeviceWithName; now: Date }) {
           Re-downloading every poll since {prettyDate(device.etag_stuck_at, now)}
         </span>
       )}
+    </div>
+  );
+}
+
+/**
+ * Whether the board has its secret (see web/src/worker/boards.ts), and for
+ * admins, a button to forget it, which asks again before it does.
+ */
+function Secret({
+  device,
+  now,
+  onReset,
+}: {
+  device: DeviceWithName;
+  now: Date;
+  onReset?: (id: string) => Promise<void>;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!device.secret_set_at) {
+    return <div className="text-xs opacity-60">No secret yet</div>;
+  }
+  const how = device.secret_set_by === "setup" ? "Secret set up" : "Enrolled its secret";
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 text-xs opacity-75">
+      <span title={new Date(device.secret_set_at).toLocaleString()}>
+        {how} {prettyDate(device.secret_set_at, now)}
+      </span>
+      {onReset &&
+        (confirming ? (
+          <span className="flex gap-1">
+            <button
+              type="button"
+              className="btn btn-error btn-xs"
+              disabled={busy}
+              title="The next secret the board sends becomes its own"
+              onClick={() => {
+                setBusy(true);
+                void onReset(device.id).finally(() => {
+                  setBusy(false);
+                  setConfirming(false);
+                });
+              }}
+            >
+              Reset secret
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={() => setConfirming(false)}
+            >
+              Cancel
+            </button>
+          </span>
+        ) : (
+          <button type="button" className="link" onClick={() => setConfirming(true)}>
+            Reset…
+          </button>
+        ))}
     </div>
   );
 }

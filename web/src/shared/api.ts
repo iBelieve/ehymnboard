@@ -27,7 +27,20 @@ export type Device = {
  * and whether the server last told that socket it may update its panels
  * partially (Flagship's partial-refresh flag).
  */
-export type DeviceWithName = Device & { name: string; live: boolean; partial_refresh: boolean };
+export type DeviceWithName = Device & {
+  name: string;
+  live: boolean;
+  partial_refresh: boolean;
+  /** Whether it has a board record (see web/src/worker/boards.ts). */
+  known: boolean;
+  /** When the board got its secret, and how; null while it has none. */
+  secret_set_at: string | null;
+  secret_set_by: "setup" | "enrolled" | null;
+  healthcheck_url: string | null;
+};
+
+/** A board as the Worker's logs and healthchecks know it. */
+export type BoardLabel = { id: string; name: string; healthcheck_url: string | null };
 
 /** Query parameters every device request carries. */
 export type DeviceStatusParams = {

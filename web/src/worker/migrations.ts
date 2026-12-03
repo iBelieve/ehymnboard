@@ -57,6 +57,26 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE devices ADD COLUMN disconnected_at TEXT;
   ALTER TABLE devices ADD COLUMN shown_etags TEXT;
   `,
+  // 3: board records (see boards.ts), which were devices.ts: the boards the
+  // server knows, with each one's name, place in the admin's list and
+  // healthchecks.io check, and the SHA-256 of its secret once it has one.
+  // The two boards there were start the list.
+  `
+  CREATE TABLE boards (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    healthcheck_url TEXT,
+    secret_hash TEXT,
+    secret_set_at TEXT,
+    secret_set_by TEXT
+  );
+  INSERT INTO boards (id, name, position, healthcheck_url) VALUES
+    ('E6614103E71F8D26', 'Left Hymn Board', 1,
+      'https://hc-ping.com/a717c5f0-8a83-45f9-92a7-c79a21a437b4'),
+    ('E661A4D41787452B', 'Right Hymn Board', 2,
+      'https://hc-ping.com/6c7ef2cb-71b8-492e-9e11-4ddfacf29d0c');
+  `,
 ];
 
 /**

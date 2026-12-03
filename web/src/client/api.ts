@@ -32,6 +32,17 @@ export async function saveLines(lines: Lines): Promise<BoardState> {
   return json<BoardState>(res);
 }
 
+/**
+ * Forgets a board's secret, so the next one it sends is taken as its own
+ * (admins only).
+ */
+export async function resetSecret(boardId: string): Promise<BoardState> {
+  const res = await fetch(`/api/boards/${encodeURIComponent(boardId)}/reset-secret`, {
+    method: "POST",
+  });
+  return json<BoardState>(res);
+}
+
 /** The bits a board downloads for this screen, and their ETag. */
 export async function fetchScreen(id: number): Promise<{ etag: string; buffer: Uint8Array }> {
   const res = await check(await fetch(`/api/screens/${id}`));
