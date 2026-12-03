@@ -148,7 +148,8 @@ static bool is_label(const std::string &label)
            std::all_of(label.begin(), label.end(), is_label_char);
 }
 
-// A DNS name: dot-separated labels of letters, digits and inner hyphens
+// A DNS name: dot-separated labels of letters, digits and inner hyphens. At
+// least two, so a typo of `server default` isn't taken for a host.
 static Refusal check_host(const std::string &host)
 {
     if (host.length() > MAX_HOST)
@@ -165,10 +166,15 @@ static Refusal check_host(const std::string &host)
         }
         if (dot == host.length())
         {
-            return {};
+            break;
         }
         start = dot + 1;
     }
+    if (start == 0)
+    {
+        return "a host name has a dot: `server default` for the build's server";
+    }
+    return {};
 }
 
 static std::vector<Network>::iterator find_network(Config &config, const std::string &ssid)
@@ -219,7 +225,7 @@ std::optional<Decoded> decode(const uint8_t *bytes)
         return std::nullopt;
     }
 
-    Decoded decoded{{}, get_u32(bytes, SEQ_AT)};
+    Decoded decoded{{}, get_u32(bytes, SEQ_AT), bytes[FORMAT_AT] == FORMAT && bytes[COUNT_AT] <= MAX_NETWORKS};
     auto &config = decoded.config;
     const size_t count = std::min<size_t>(bytes[COUNT_AT], MAX_NETWORKS);
     for (size_t i = 0; i < count; i++)
@@ -229,12 +235,20 @@ std::optional<Decoded> decode(const uint8_t *bytes)
         {
             config.networks.push_back(*network);
         }
+        else
+        {
+            decoded.exact = false;
+        }
     }
 
     auto host = get_string(bytes, HOST_AT, HOST_FIELD);
     if (host && (host->empty() || check_host(*host).empty()))
     {
         config.host = *host;
+    }
+    else
+    {
+        decoded.exact = false;
     }
 
     if ((bytes[FLAGS_AT] & FLAG_SECRET) != 0)
@@ -252,9 +266,9 @@ std::optional<Found> newest(const uint8_t *sector)
     for (size_t slot = 0; slot < SLOTS; slot++)
     {
         auto decoded = decode(sector + slot * RECORD_BYTES);
-        if (decoded && (!found || decoded->seq > found->seq))
+        if (decoded && (!found || decoded->seq > found->decoded.seq))
         {
-            found = Found{decoded->config, decoded->seq, slot};
+            found = Found{*decoded, slot};
         }
     }
     return found;
@@ -265,16 +279,24 @@ static bool is_erased(const uint8_t *bytes)
     return std::all_of(bytes, bytes + RECORD_BYTES, [](uint8_t b) { return b == 0xFF; });
 }
 
-Write plan_save(const uint8_t *sector, const Config &config)
+std::optional<Write> plan_save(const uint8_t *sector, const Config &config)
 {
     const auto latest = newest(sector);
-    const uint32_t seq = latest ? latest->seq + 1 : 1;
-    const size_t next = latest ? latest->slot + 1 : 0;
-    if (next < SLOTS && is_erased(sector + next * RECORD_BYTES))
+    // No record is as good as an empty config
+    if (latest ? latest->decoded.exact && latest->decoded.config == config : config == Config{})
     {
-        return {false, next, encode(config, seq)};
+        return std::nullopt;
     }
-    return {true, 0, encode(config, seq)};
+    const uint32_t seq = latest ? latest->decoded.seq + 1 : 1;
+    // Past any a power cut tore
+    for (size_t slot = latest ? latest->slot + 1 : 0; slot < SLOTS; slot++)
+    {
+        if (is_erased(sector + slot * RECORD_BYTES))
+        {
+            return Write{false, slot, encode(config, seq)};
+        }
+    }
+    return Write{true, 0, encode(config, seq)};
 }
 
 Refusal add_network(Config &config, const std::string &ssid, const std::string &passphrase)

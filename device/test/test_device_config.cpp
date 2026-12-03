@@ -52,7 +52,7 @@ RecordBytes encode(const Config &config)
 // The config a record holds, if it's whole
 std::optional<Config> decode(const uint8_t *bytes)
 {
-    auto decoded = device_config::decode(bytes);
+    const auto decoded = device_config::decode(bytes);
     if (!decoded)
     {
         return std::nullopt;
@@ -110,7 +110,8 @@ rc::Gen<std::string> any_host()
                                 }
                                 host += (host.empty() ? "" : ".") + label;
                             }
-                            return host;
+                            // One label is no host
+                            return host.find('.') == std::string::npos ? std::string() : host;
                         });
 }
 
@@ -330,7 +331,12 @@ TEST(DeviceConfig, SetsTheHost)
     EXPECT_EQ(device_config::set_host(config, std::string(64, 'a') + ".io"),
               "a host name is labels of letters, digits and inner hyphens, between dots");
     EXPECT_EQ(device_config::set_host(config, "x-1.Example.ORG"), "");
-    EXPECT_EQ(device_config::set_host(config, "localhost"), "");
+    for (const auto *single : {"localhost", "Default", "defualt"})
+    {
+        EXPECT_EQ(device_config::set_host(config, single),
+                  "a host name has a dot: `server default` for the build's server")
+            << single;
+    }
     EXPECT_EQ(device_config::set_host(config, ""), "");
     EXPECT_EQ(config.host, "");
 }
@@ -440,30 +446,34 @@ struct Sector
     }
 
     // Saves `config`, unless a power cut stops the program after `cut_at` of
-    // the record's bytes. Returns the write it planned.
-    device_config::Write save(const Config &config, size_t cut_at = device_config::RECORD_BYTES)
+    // the record's bytes. Returns the write it planned, if any.
+    std::optional<device_config::Write> save(const Config &config, size_t cut_at = device_config::RECORD_BYTES)
     {
         auto write = device_config::plan_save(bytes.data(), config);
-        if (write.erase_first)
+        if (!write)
+        {
+            return write;
+        }
+        if (write->erase_first)
         {
             bytes.fill(0xFF);
             erases++;
         }
         for (size_t i = 0; i < cut_at; i++)
         {
-            bytes[write.slot * device_config::RECORD_BYTES + i] &= write.record[i];
+            bytes[write->slot * device_config::RECORD_BYTES + i] &= write->record[i];
         }
         return write;
     }
 
     std::optional<Config> load() const
     {
-        auto found = device_config::newest(bytes.data());
+        const auto found = device_config::newest(bytes.data());
         if (!found)
         {
             return std::nullopt;
         }
-        return found->config;
+        return found->decoded.config;
     }
 };
 
@@ -488,8 +498,9 @@ TEST(ConfigSector, SavesIntoEachSlotInTurnAndErasesOnlyWhenFull)
     for (int n = 0; n < 9; n++)
     {
         const auto write = sector.save(numbered(n));
-        EXPECT_EQ(write.slot, static_cast<size_t>(n % 4)) << n;
-        EXPECT_EQ(write.erase_first, n == 4 || n == 8) << n;
+        ASSERT_TRUE(write) << n;
+        EXPECT_EQ(write->slot, static_cast<size_t>(n % 4)) << n;
+        EXPECT_EQ(write->erase_first, n == 4 || n == 8) << n;
         EXPECT_EQ(sector.load(), numbered(n)) << n;
     }
     EXPECT_EQ(sector.erases, 2);
@@ -500,7 +511,8 @@ TEST(ConfigSector, ErasesASectorItCantRead)
     Sector sector;
     sector.bytes.fill(0);
     const auto write = sector.save(numbered(1));
-    EXPECT_TRUE(write.erase_first);
+    ASSERT_TRUE(write);
+    EXPECT_TRUE(write->erase_first);
     EXPECT_EQ(sector.load(), numbered(1));
 }
 
@@ -510,10 +522,52 @@ TEST(ConfigSector, APowerCutWhileWritingASlotKeepsTheLastConfig)
     sector.save(numbered(1));
     sector.save(numbered(2), 32);
     EXPECT_EQ(sector.load(), numbered(1));
-    // The torn slot isn't erased, so the next save erases the sector first
-    const auto write = sector.save(numbered(3));
-    EXPECT_TRUE(write.erase_first);
+    // The next save goes past the torn slot, rather than erase the good one
+    auto write = sector.save(numbered(3));
+    ASSERT_TRUE(write);
+    EXPECT_FALSE(write->erase_first);
+    EXPECT_EQ(write->slot, 2u);
     EXPECT_EQ(sector.load(), numbered(3));
+    sector.save(numbered(4));
+    // ...and erases only once the sector's full
+    write = sector.save(numbered(5));
+    ASSERT_TRUE(write);
+    EXPECT_TRUE(write->erase_first);
+    EXPECT_EQ(sector.load(), numbered(5));
+}
+
+TEST(ConfigSector, SavingTheSameConfigWritesNothing)
+{
+    Sector sector;
+    // None is the same as an empty one
+    EXPECT_FALSE(sector.save(Config{}));
+    sector.save(numbered(1));
+    EXPECT_FALSE(sector.save(numbered(1)));
+    EXPECT_EQ(sector.load(), numbered(1));
+}
+
+TEST(ConfigSector, SavingOverARecordThisFirmwareCantFullyReadWritesIt)
+{
+    // A later format, or a host this firmware wouldn't take: the same config
+    // as it reads it is still saved, so `server default` after a rollback
+    // really does reset the server
+    for (const auto &spoil : std::vector<std::function<void(RecordBytes &)>>{
+             [](RecordBytes &bytes) { bytes[FORMAT_AT] = 2; },
+             [](RecordBytes &bytes) { bytes[HOST_AT] = '_'; },
+         })
+    {
+        Sector sector;
+        auto bytes = device_config::encode(sample(), 1);
+        spoil(bytes);
+        reseal(bytes);
+        std::copy(bytes.begin(), bytes.end(), sector.bytes.begin());
+        const auto as_read = sector.load();
+        ASSERT_TRUE(as_read);
+        const auto write = sector.save(*as_read);
+        ASSERT_TRUE(write);
+        EXPECT_EQ(write->slot, 1u);
+        EXPECT_EQ(sector.load(), as_read);
+    }
 }
 
 RC_GTEST_PROP(ConfigSectorProps, APowerCutAnywhereLeavesTheOldConfigOrTheNew, ())
@@ -529,12 +583,13 @@ RC_GTEST_PROP(ConfigSectorProps, APowerCutAnywhereLeavesTheOldConfigOrTheNew, ()
     const auto before = sector.load();
     const auto cut_at = *rc::gen::inRange<size_t>(0, device_config::RECORD_BYTES + 1);
     const auto write = sector.save(numbered(100), cut_at);
+    RC_ASSERT(write);
     const auto after = sector.load();
     if (cut_at == device_config::RECORD_BYTES)
     {
         RC_ASSERT(after == numbered(100));
     }
-    else if (write.erase_first)
+    else if (write->erase_first)
     {
         RC_ASSERT(!after);
     }

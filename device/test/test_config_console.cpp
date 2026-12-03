@@ -29,8 +29,6 @@ Config one_network()
     return config;
 }
 
-} // namespace
-
 std::vector<std::string> lines_of(const std::string &typed)
 {
     LineReader reader;
@@ -45,6 +43,8 @@ std::vector<std::string> lines_of(const std::string &typed)
     return lines;
 }
 
+} // namespace
+
 TEST(LineReader, EndsLinesAtCrLfOrBoth)
 {
     // As a Web Serial page, screen or minicom, and some terminals send them
@@ -56,39 +56,39 @@ TEST(LineReader, EndsLinesAtCrLfOrBoth)
 
 TEST(LineReader, TakesBackspaces)
 {
+    // A whole UTF-8 character at a time, as a terminal sends one DEL for it
+    EXPECT_EQ(lines_of("Caf\xc3\xa9\x7f"
+                       "e \xe2\x82\xac\x7f\xf0\x9f\x8e\xb5\x7f!\n"),
+              (std::vector<std::string>{"Cafe !"}));
     EXPECT_EQ(lines_of("wifi add Churhc\x7f\x7f"
                        "ch pass\b\bss\n"),
               (std::vector<std::string>{"wifi add Church pass"}));
     EXPECT_EQ(lines_of("\b\x7fshow\n"), (std::vector<std::string>{"show"}));
 }
 
-TEST(LineReader, KeepsEnoughOfALongLineToRefuseIt)
+TEST(LineReader, RefusesALongLineUnlessBackspacedUnderTheLimit)
 {
     LineReader reader;
-    for (size_t i = 0; i < 1000; i++)
-    {
-        EXPECT_FALSE(reader.push('x'));
-    }
-    const auto line = reader.push('\n');
-    ASSERT_TRUE(line);
-    EXPECT_EQ(line->length(), config_console::MAX_LINE + 1);
-    EXPECT_EQ(run(*line).reply, "#err line too long");
-    // Backspace can't take a too-long line back under the limit
-    for (size_t i = 0; i < 1000; i++)
-    {
-        reader.push('x');
-    }
-    for (size_t i = 0; i < 1000; i++)
-    {
-        reader.push('\b');
-    }
-    EXPECT_EQ(reader.push('\n')->length(), config_console::MAX_LINE + 1);
-    // ...and starts afresh after it
-    for (const char c : std::string("show"))
-    {
-        reader.push(c);
-    }
-    EXPECT_EQ(reader.push('\n'), "show");
+    const auto type = [&reader](const std::string &typed) {
+        std::optional<std::string> line;
+        for (const char c : typed)
+        {
+            line = reader.push(c);
+        }
+        return line;
+    };
+    const auto too_long = type(std::string(config_console::MAX_LINE + 1, 'x') + "\n");
+    ASSERT_TRUE(too_long);
+    EXPECT_EQ(run(*too_long).reply, "#err line too long");
+    // Taken back under the limit, it's a line again
+    EXPECT_EQ(type(std::string(config_console::MAX_LINE + 1, 'x') + "\x7f\n"),
+              std::string(config_console::MAX_LINE, 'x'));
+    // Past what the reader holds, no Backspace saves it
+    const auto far_too_long = type(std::string(10000, 'x') + std::string(10000, '\x7f') + "show\n");
+    ASSERT_TRUE(far_too_long);
+    EXPECT_EQ(run(*far_too_long).reply, "#err line too long");
+    // ...and the next line starts afresh
+    EXPECT_EQ(type("show\n"), "show");
 }
 
 TEST(ConfigConsole, AddsANetwork)
@@ -126,8 +126,9 @@ TEST(ConfigConsole, RemovesANetworkButNotTheLast)
     EXPECT_EQ(outcome.save->networks, (std::vector<Network>{{"Hall", "password2"}}));
 }
 
-TEST(ConfigConsole, EditsThatChangeNothingSaveNothing)
+TEST(ConfigConsole, EditsAreSavedEvenIfTheyLookTheSame)
 {
+    // The store skips writing them if flash already holds them
     auto config = one_network();
     config.host = "preview.example.test";
     config.secret = device_config::Secret{0xAA};
@@ -136,12 +137,8 @@ TEST(ConfigConsole, EditsThatChangeNothingSaveNothing)
     {
         const auto outcome = run(line, config);
         EXPECT_EQ(outcome.reply, "#ok") << line;
-        EXPECT_FALSE(outcome.save) << line;
+        EXPECT_EQ(outcome.save, config) << line;
     }
-    config.host = "";
-    const auto outcome = run("server default", config);
-    EXPECT_EQ(outcome.reply, "#ok");
-    EXPECT_FALSE(outcome.save);
 }
 
 TEST(ConfigConsole, RefusalsSaveNothing)
@@ -165,13 +162,15 @@ TEST(ConfigConsole, SetsAndResetsTheServer)
     EXPECT_EQ(outcome.save->networks, one_network().networks);
 
     const auto previewed = *outcome.save;
-    for (const auto *line : {"server default", "server \"\""})
+    for (const auto *line : {"server default", "server Default", "server DEFAULT", "server \"\""})
     {
         outcome = run(line, previewed);
         ASSERT_TRUE(outcome.save) << line;
         EXPECT_EQ(outcome.save->host, "") << line;
     }
     EXPECT_EQ(run("server", previewed).reply, "#err usage: server <host> | server default");
+    EXPECT_EQ(run("server defualt", previewed).reply,
+              "#err a host name has a dot: `server default` for the build's server");
 }
 
 TEST(ConfigConsole, SetsTheSecret)

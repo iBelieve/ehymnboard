@@ -19,8 +19,8 @@
 #pragma once
 
 // The commands a board takes over USB serial to set its config (see
-// device_config.h), one per line, such as from the admin's "Set up a board"
-// page:
+// device_config.h), one per line, from a serial terminal (or, to come, the
+// admin's "Set up a board" page):
 //
 //   wifi add "<ssid>" "<passphrase>"   adds a network, or changes its passphrase
 //   wifi remove "<ssid>"               removes one (never the last)
@@ -48,17 +48,21 @@ namespace config_console
 
 // Longer lines are refused: the longest command fits with room to spare
 constexpr size_t MAX_LINE = 511;
+// What LineReader holds of a line, so Backspace can take it back under
+// MAX_LINE; a line longer than this is refused whatever follows
+constexpr size_t MAX_HELD = 4 * MAX_LINE;
 
 // Gathers characters into lines
 class LineReader
 {
   public:
-    // The line `c` ended, if it ended one. A line that was too long comes back
-    // as its first MAX_LINE + 1 characters, so it's refused.
+    // The line `c` ended, if it ended one (too long, if it ran past MAX_HELD,
+    // so it's refused)
     std::optional<std::string> push(char c);
 
   private:
     std::string line;
+    bool overflowed = false;
     // An LF straight after a CR ends no line of its own
     bool after_cr = false;
 };

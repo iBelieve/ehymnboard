@@ -228,6 +228,7 @@ test("takes a secret, refuses bad commands, and writes flash only for changes", 
   assert.equal(command(emu, "x".repeat(100)), "#err line too long");
   // Edits that change nothing
   assert.equal(command(emu, "server default"), "#ok");
+  assert.equal(command(emu, "server DEFAULT"), "#ok");
   show(emu);
   assert.deepEqual(ops.filter(isConfigWrite), [], "refusals and show write nothing");
 
@@ -258,8 +259,8 @@ test("a power cut while saving keeps the last config", () => {
   emu.waitForSerial("Config: 0 network(s), server preview.example.test", 10_000, at);
   emu.waitForSerial("WS: DNS lookup of preview.example.test failed", 60_000, at);
 
-  // Rotating through the four slots (the torn one first, so after an erase)
-  // writes three more records before the sector needs erasing again
+  // The next saves go past the torn slot, and only the one after the last
+  // slot erases the sector
   for (const ssid of ["Hall", "Office", "Annex"]) {
     assert.equal(command(emu, `wifi add ${ssid} password2`), "#ok");
   }
@@ -268,25 +269,45 @@ test("a power cut while saving keeps the last config", () => {
     [
       ["program", 0],
       ["program", RECORD],
+      ["program", 2 * RECORD],
+      ["program", 3 * RECORD],
       ["erase", 0],
       ["program", 0],
-      ["program", RECORD],
-      ["program", 2 * RECORD],
     ],
   );
   assert.deepEqual(show(emu).networks, ["Hall", "Office", "Annex"]);
 
   // A cut during the erase a full sector needs: this flash model erases only
   // its first slot then, so the last config, in the fourth, stays. (A real
-  // flash could be left anywhere between; the records' CRCs catch it, and
-  // with none left whole the build's settings take over.)
-  assert.equal(command(emu, "wifi remove Annex"), "#ok");
+  // flash could be left anywhere between; the records' CRCs catch it.)
+  for (const host of ["a.example.test", "b.example.test", "c.example.test"]) {
+    assert.equal(command(emu, `server ${host}`), "#ok");
+  }
   cut = emu.board.cutPowerDuring(1, (op) => isConfigWrite(op) && op.kind === "erase");
-  emu.typeSerial("wifi remove Office\n");
+  emu.typeSerial("server d.example.test\n");
   emu.waitFor("the cut", cut, 10_000);
   at = emu.serial.length;
-  emu.waitForSerial("Config: 2 network(s), server preview.example.test", 10_000, at);
-  assert.deepEqual(show(emu).networks, ["Hall", "Office"]);
+  emu.waitForSerial("Config: 3 network(s), server c.example.test", 10_000, at);
+});
+
+test("with no whole config in flash, falls back to the build's settings", () => {
+  const emu = boot();
+  waitForFirstImages(emu);
+  assert.equal(command(emu, "wifi add Hall password2"), "#ok");
+  assert.equal(command(emu, "server preview.example.test"), "#ok");
+  // Every record torn
+  for (let slot = 0; slot < SECTOR_SIZE / RECORD; slot++) {
+    emu.board.flash[CONFIG + slot * RECORD + 100] ^= 0xff;
+  }
+  emu.powerCycle();
+  const at = emu.serial.length;
+  emu.waitForSerial("Config: none in flash, using the build's", 10_000, at);
+  emu.waitForSerial("Connected to SSID_1", 30_000, at);
+  emu.waitForSerial("WS: live", 60_000, at);
+  const shown = show(emu);
+  assert.equal(shown.server, "hymnboard.sonrise.io");
+  assert.deepEqual(shown.networks, []);
+  assert.equal(emu.displays.length, 3, "no panel redrew");
 });
 
 test("won't reboot new firmware still on trial", () => {

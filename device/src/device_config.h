@@ -40,7 +40,7 @@ constexpr size_t MAX_SSID = 32;
 // A WPA2 passphrase is 8 to 63 characters, or a 64-character hex key
 constexpr size_t MIN_PASSPHRASE = 8;
 constexpr size_t MAX_PASSPHRASE = 64;
-// A DNS name, without a trailing dot, and each of its labels
+// A DNS name of two or more labels, without a trailing dot, and each label
 constexpr size_t MAX_HOST = 253;
 constexpr size_t MAX_LABEL = 63;
 constexpr size_t SECRET_BYTES = 32;
@@ -90,6 +90,9 @@ struct Decoded
 {
     Config config;
     uint32_t seq = 0;
+    // Whether `config` is all the record holds: nothing left out, and no
+    // later format's fields
+    bool exact = false;
 };
 
 // Nothing if `bytes` (RECORD_BYTES of them) isn't a whole record, such as
@@ -102,23 +105,23 @@ std::optional<Decoded> decode(const uint8_t *bytes);
 // The sector's newest whole record, and its slot
 struct Found
 {
-    Config config;
-    uint32_t seq = 0;
+    Decoded decoded;
     size_t slot = 0;
 };
 std::optional<Found> newest(const uint8_t *sector);
 
 // How to save a config into the sector (SECTOR_BYTES at `sector`): into the
-// slot after the newest record, if it's erased, so a power cut part way
-// through leaves the newest record whole. Only when the sector's full is it
-// erased first, and the record written into the first slot.
+// first erased slot after the newest record, so a power cut part way through
+// leaves the newest record whole. Only when there's none is the sector erased
+// first, and the record written into the first slot. Nothing if the newest
+// record holds just this config already, or there's none and it's empty.
 struct Write
 {
     bool erase_first = false;
     size_t slot = 0;
     RecordBytes record{};
 };
-Write plan_save(const uint8_t *sector, const Config &config);
+std::optional<Write> plan_save(const uint8_t *sector, const Config &config);
 
 // Why an edit was refused; empty if it was made
 using Refusal = std::string;

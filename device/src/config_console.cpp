@@ -18,6 +18,8 @@
 
 #include "config_console.h"
 
+#include <algorithm>
+#include <cctype>
 #include <vector>
 
 namespace config_console
@@ -25,6 +27,20 @@ namespace config_console
 
 using device_config::Config;
 using device_config::Refusal;
+
+// Takes back the last character: a terminal's Backspace sends one DEL for a
+// UTF-8 character of up to four bytes
+static void erase_last(std::string &line)
+{
+    while (!line.empty() && (static_cast<unsigned char>(line.back()) & 0xC0U) == 0x80U)
+    {
+        line.pop_back();
+    }
+    if (!line.empty())
+    {
+        line.pop_back();
+    }
+}
 
 std::optional<std::string> LineReader::push(char c)
 {
@@ -38,23 +54,30 @@ std::optional<std::string> LineReader::push(char c)
     {
         std::string done;
         done.swap(line);
+        if (overflowed)
+        {
+            overflowed = false;
+            done.assign(MAX_LINE + 1, ' ');
+        }
         return done;
+    }
+    if (overflowed)
+    {
+        return std::nullopt;
     }
     // Backspace or Delete, as terminals send for Backspace
     if (c == '\b' || c == 0x7F)
     {
-        if (!line.empty() && line.length() <= MAX_LINE)
-        {
-            line.pop_back();
-        }
+        erase_last(line);
         return std::nullopt;
     }
-    // Keep one character past the limit, so the line is refused rather than
-    // cut short into a different command
-    if (line.length() <= MAX_LINE)
+    if (line.length() == MAX_HELD)
     {
-        line.push_back(c);
+        overflowed = true;
+        line.clear();
+        return std::nullopt;
     }
+    line.push_back(c);
     return std::nullopt;
 }
 
@@ -180,17 +203,24 @@ static std::string show(const Config &config, const BoardInfo &info)
     return json;
 }
 
-// The outcome of an edit of `config` into `changed`: saved only if it changed
-static Outcome edited(const Config &config, const Config &changed, const Refusal &refusal)
+static bool is_default(const std::string &word)
+{
+    static const std::string DEFAULT = "default";
+    return word.length() == DEFAULT.length() &&
+           std::equal(word.begin(), word.end(), DEFAULT.begin(),
+                      [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == b; });
+}
+
+// The outcome of an edit of `config` into `changed`
+static Outcome edited(const Config &changed, const Refusal &refusal)
 {
     if (!refusal.empty())
     {
         return {"#err " + refusal, std::nullopt};
     }
-    if (changed == config)
-    {
-        return {"#ok", std::nullopt};
-    }
+    // Saved even if it looks the same: config_save() leaves flash alone if the
+    // record there already holds it, but this firmware may have left out
+    // parts of it (see device_config::decode())
     return {"#ok", changed};
 }
 
@@ -200,12 +230,12 @@ static Outcome wifi(const std::vector<std::string> &args, const Config &config)
     if (args.size() == 4 && args[1] == "add")
     {
         const auto refusal = device_config::add_network(changed, args[2], args[3]);
-        return edited(config, changed, refusal);
+        return edited(changed, refusal);
     }
     if (args.size() == 3 && args[1] == "remove")
     {
         const auto refusal = device_config::remove_network(changed, args[2]);
-        return edited(config, changed, refusal);
+        return edited(changed, refusal);
     }
     return {"#err usage: wifi add \"<ssid>\" \"<passphrase>\" | wifi remove \"<ssid>\"", std::nullopt};
 }
@@ -235,8 +265,8 @@ Outcome handle(const std::string &line, const Config &config, const BoardInfo &i
     if (command == "server" && args.size() == 2)
     {
         Config changed = config;
-        const auto refusal = device_config::set_host(changed, args[1] == "default" ? "" : args[1]);
-        return edited(config, changed, refusal);
+        const auto refusal = device_config::set_host(changed, is_default(args[1]) ? "" : args[1]);
+        return edited(changed, refusal);
     }
     if (command == "server")
     {
@@ -246,7 +276,7 @@ Outcome handle(const std::string &line, const Config &config, const BoardInfo &i
     {
         Config changed = config;
         const auto refusal = device_config::set_secret(changed, args[1]);
-        return edited(config, changed, refusal);
+        return edited(changed, refusal);
     }
     if (command == "show" && args.size() == 1)
     {

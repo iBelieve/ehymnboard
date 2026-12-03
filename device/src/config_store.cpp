@@ -51,7 +51,7 @@ void config_load()
 {
     if (auto found = device_config::newest(stored_sector()))
     {
-        config = found->config;
+        config = found->decoded.config;
         printf("Config: %u network(s), server %s, %s\n", static_cast<unsigned>(config.networks.size()),
                config.host.empty() ? "default" : config.host.c_str(), config.secret ? "has a secret" : "no secret");
     }
@@ -70,16 +70,22 @@ const device_config::Config &board_config()
 bool config_save(const device_config::Config &new_config)
 {
     const auto write = device_config::plan_save(stored_sector(), new_config);
-    const uint32_t offset = CONFIG_OFFSET + write.slot * device_config::RECORD_BYTES;
+    if (!write)
+    {
+        // Already there
+        config = new_config;
+        return true;
+    }
+    const uint32_t offset = CONFIG_OFFSET + write->slot * device_config::RECORD_BYTES;
     const bool written = flash_write_safely([&write, offset]() {
-        if (write.erase_first)
+        if (write->erase_first)
         {
             flash_range_erase(CONFIG_OFFSET, FLASH_SECTOR_SIZE);
         }
-        flash_range_program(offset, write.record.data(), write.record.size());
+        flash_range_program(offset, write->record.data(), write->record.size());
     });
     const auto saved = device_config::newest(stored_sector());
-    if (!written || !saved || saved->config != new_config)
+    if (!written || !saved || saved->decoded.config != new_config)
     {
         printf("Config: couldn't write flash\n");
         return false;
