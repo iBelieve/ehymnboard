@@ -9,12 +9,17 @@
 // `Authorization: Bearer <64 hex digits>`, always over TLS with the
 // certificate checked. The server keeps only the hash. A board gets one by
 // setup over USB (POST /api/boards, for the admin's coming "Set up a board"
-// page to write the secret this server makes), or, for a board that had
-// none, by trust on first use: the first secret a known board without one
-// sends is taken as its own (the Hymn Boards page shows when, and "Reset
-// secret" undoes a wrong one). From then on a socket with another secret is
-// refused. Once Flagship's require-board-secret flag is on for a board, so
-// is a socket from it with no secret, whether or not it has one yet.
+// page to write the secret this server makes), or by enrolling: while an
+// admin lets a board without a secret enroll (for an hour from "Let it
+// enroll" or "Reset secret" on the Hymn Boards page), the first secret it
+// sends is taken as its own. Not before: the board ids aren't secret, and
+// anyone could claim one's secret first. Outside that hour a board without
+// a secret that sends one is treated as sending none. From then on a socket
+// with another secret is refused, and one with none is while the board's
+// socket with its secret is open (it mustn't be knocked off by one that
+// can't prove anything). Once Flagship's require-board-secret flag is on for
+// a board, a socket from it with no secret is refused, whether or not it
+// has one yet.
 
 /** A board's id, as the firmware sends it: the flash chip's unique id. */
 export const BOARD_ID_PATTERN = /^[0-9A-F]{16}$/;
@@ -32,7 +37,14 @@ export type BoardRecord = {
   /** When the board got its secret, and how: "setup" or "enrolled". */
   secret_set_at: string | null;
   secret_set_by: string | null;
+  /** Until when it may enroll the secret it sends, if it has none. */
+  enroll_until: string | null;
+  /** When "Set up a board" made the record: null for the first two boards. */
+  added_at: string | null;
 };
+
+/** How long "Let it enroll" lets a board without a secret enroll the one it sends. */
+export const ENROLL_WINDOW_MS = 60 * 60_000;
 
 /** A secret as a board sends it: 32 bytes in hex. */
 const SECRET_PATTERN = /^[0-9a-fA-F]{64}$/;
@@ -72,14 +84,24 @@ export function sameHash(a: string, b: string): boolean {
   return differences === 0;
 }
 
-/** A healthchecks.io ping URL, or why it isn't one. */
+/**
+ * A healthchecks.io ping URL, or why it isn't one: https, with nothing after
+ * its path, which pings add /log or /failure to.
+ */
 export function healthcheckUrlError(url: string): string | undefined {
+  let parsed: URL;
   try {
-    const parsed = new URL(url);
-    return parsed.protocol === "https:" ? undefined : "A healthcheck URL is https://";
+    parsed = new URL(url);
   } catch {
     return "Not a URL";
   }
+  if (parsed.protocol !== "https:") {
+    return "A healthcheck URL is https://";
+  }
+  if (parsed.search !== "" || parsed.hash !== "" || url.includes("?") || url.includes("#")) {
+    return "A healthcheck URL has no query or fragment";
+  }
+  return parsed.pathname.endsWith("/") ? "A healthcheck URL doesn't end in /" : undefined;
 }
 
 function toHex(bytes: Uint8Array): string {
@@ -113,11 +135,14 @@ export async function pingHealthcheck(
     return;
   }
   try {
-    await fetch(board.healthcheck_url + path, {
+    const res = await fetch(board.healthcheck_url + path, {
       method: "POST",
       body: data,
       signal: AbortSignal.timeout(HEALTHCHECK_TIMEOUT_MS),
     });
+    if (!res.ok) {
+      console.log(`Warning: Healthcheck ping for ${board.id} answered ${res.status}`);
+    }
   } catch {
     console.log(`Warning: Healthcheck ping failed for ${board.id}`);
   }

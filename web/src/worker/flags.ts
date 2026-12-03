@@ -54,30 +54,38 @@ export async function partialRefreshFor(
 /**
  * Whether Flagship wants this board's socket refused without its secret, or
  * `undefined` if it couldn't say. A caller that can't tell lets it connect:
- * a board mustn't be shut out by Flagship being slow.
+ * a board mustn't be shut out by Flagship being slow. Its rules match the
+ * board's `deviceId` (or `targetingKey`) only.
  */
 export async function requireBoardSecretFor(
   flags: Pick<Flagship, "getBooleanDetails">,
   deviceId: string,
-  board: string,
 ): Promise<boolean | undefined> {
-  return booleanFlagFor(flags, REQUIRE_BOARD_SECRET_FLAG, deviceId, board);
+  return booleanFlagFor(flags, REQUIRE_BOARD_SECRET_FLAG, deviceId);
 }
 
 /**
  * A boolean flag for a board, whose rules can match its `deviceId` (also its
- * `targetingKey`, for percentage rollouts) or `board`, its name.
+ * `targetingKey`, for percentage rollouts) or, if given, `board`, its name.
+ * A security flag isn't given the name: an admin can change it, which would
+ * take the board out of a rule on it without a word.
  */
 async function booleanFlagFor(
   flags: Pick<Flagship, "getBooleanDetails">,
   flag: string,
   deviceId: string,
-  board: string,
+  board?: string,
 ): Promise<boolean | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const details = await Promise.race([
-      flags.getBooleanDetails(flag, false, { targetingKey: deviceId, deviceId, board }),
+      flags.getBooleanDetails(
+        flag,
+        false,
+        board === undefined
+          ? { targetingKey: deviceId, deviceId }
+          : { targetingKey: deviceId, deviceId, board },
+      ),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           reject(new Error(`no answer within ${FLAG_TIMEOUT_MS} ms`));

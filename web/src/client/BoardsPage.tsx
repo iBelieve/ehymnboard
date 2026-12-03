@@ -221,7 +221,8 @@ function Status({ device, now }: { device: DeviceWithName; now: Date }) {
 
 /**
  * Whether the board has its secret (see web/src/worker/boards.ts), and for
- * admins, a button to forget it, which asks again before it does.
+ * admins, a button to forget it, or to let a board without one enroll the
+ * one it sends, which asks again before it does.
  */
 function Secret({
   device,
@@ -234,23 +235,41 @@ function Secret({
 }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
-  if (!device.secret_set_at) {
-    return <div className="text-xs opacity-60">No secret yet</div>;
-  }
-  const how = device.secret_set_by === "setup" ? "Secret set up" : "Enrolled its secret";
+  const setAt = device.secret_set_at;
+  const has = setAt !== null;
+  const status = has ? (
+    <span title={new Date(setAt).toLocaleString()}>
+      {device.secret_set_by === "setup" ? "Secret set up" : "Enrolled its secret"}{" "}
+      {prettyDate(setAt, now)}
+    </span>
+  ) : (
+    <span>
+      No secret yet
+      {device.enroll_until && (
+        <>
+          {" "}
+          · may enroll until{" "}
+          {new Date(device.enroll_until).toLocaleTimeString([], {
+            hour: "numeric",
+            minute: "2-digit",
+          })}
+        </>
+      )}
+    </span>
+  );
   return (
-    <div className="flex flex-wrap items-center gap-x-2 text-xs opacity-75">
-      <span title={new Date(device.secret_set_at).toLocaleString()}>
-        {how} {prettyDate(device.secret_set_at, now)}
-      </span>
+    <div
+      className={`flex flex-wrap items-center gap-x-2 text-xs ${has ? "opacity-75" : "opacity-60"}`}
+    >
+      {status}
       {onReset &&
         (confirming ? (
           <span className="flex gap-1">
             <button
               type="button"
-              className="btn btn-error btn-xs"
+              className={`btn btn-xs ${has ? "btn-error" : "btn-primary"}`}
               disabled={busy}
-              title="The next secret the board sends becomes its own"
+              title="For the next hour, the first secret the board sends becomes its own"
               onClick={() => {
                 setBusy(true);
                 void onReset(device.id).finally(() => {
@@ -259,7 +278,7 @@ function Secret({
                 });
               }}
             >
-              Reset secret
+              {has ? "Reset secret" : "Let it enroll for an hour"}
             </button>
             <button
               type="button"
@@ -271,7 +290,7 @@ function Secret({
           </span>
         ) : (
           <button type="button" className="link" onClick={() => setConfirming(true)}>
-            Reset…
+            {has ? "Reset…" : "Let it enroll…"}
           </button>
         ))}
     </div>

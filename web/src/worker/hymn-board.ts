@@ -12,6 +12,7 @@ import type {
 import {
   BOARD_ID_PATTERN,
   bearerSecret,
+  ENROLL_WINDOW_MS,
   hashSecret,
   healthchecksOn,
   newSecret,
@@ -87,6 +88,8 @@ type SocketAttachment = {
   timeZone?: string;
   partialRefresh?: boolean;
   gone?: boolean;
+  /** Whether it came with the board's secret. */
+  authenticated?: boolean;
 };
 
 // A board that keeps downloading the same image never kept its ETag (say, a
@@ -335,12 +338,15 @@ export class HymnBoard extends DurableObject<Env> {
           secret_hash: null,
           secret_set_at: null,
           secret_set_by: null,
+          enroll_until: null,
+          added_at: null,
         }
       : undefined;
   }
 
   /** How the logs and healthchecks know a board (by its id if it has no record). */
-  labelOf(id: string | undefined): BoardLabel {
+  labelOf(given: string | undefined): BoardLabel {
+    const id = given || undefined;
     const record = id === undefined ? undefined : this.boardRecord(id);
     return {
       id: id ?? "unknown",
@@ -363,15 +369,19 @@ export class HymnBoard extends DurableObject<Env> {
   async setUpBoard(id: string, name: string): Promise<string> {
     const secret = newSecret();
     const hash = await hashSecret(secret);
+    const now = new Date().toISOString();
     this.sql.exec(
-      `INSERT INTO boards (id, name, position, secret_hash, secret_set_at, secret_set_by)
-       VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM boards), ?, ?, 'setup')
+      `INSERT INTO boards
+         (id, name, position, secret_hash, secret_set_at, secret_set_by, added_at)
+       VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM boards), ?, ?, 'setup', ?)
        ON CONFLICT (id) DO UPDATE SET name = excluded.name, secret_hash = excluded.secret_hash,
-         secret_set_at = excluded.secret_set_at, secret_set_by = excluded.secret_set_by`,
+         secret_set_at = excluded.secret_set_at, secret_set_by = excluded.secret_set_by,
+         enroll_until = NULL`,
       id,
       name,
       hash,
-      new Date().toISOString(),
+      now,
+      now,
     );
     console.log(`Board set up: ${name} (${id})`);
     this.closeSocketsOf(id, "set up again");
@@ -397,22 +407,28 @@ export class HymnBoard extends DurableObject<Env> {
   }
 
   /**
-   * Forgets a board's secret, so the next one it sends is taken as its own
-   * (to undo a wrong enrollment). Whether it has a record.
+   * Forgets a board's secret, if it has one, and lets it enroll the next one
+   * it sends for the next hour (ENROLL_WINDOW_MS): the admin's "Let it
+   * enroll", or "Reset secret" to undo a wrong enrollment. Whether it has a
+   * record.
    */
   resetSecret(id: string): boolean {
+    const until = new Date(Date.now() + ENROLL_WINDOW_MS).toISOString();
     const update = this.sql.exec(
-      `UPDATE boards SET secret_hash = NULL, secret_set_at = NULL, secret_set_by = NULL
+      `UPDATE boards SET secret_hash = NULL, secret_set_at = NULL, secret_set_by = NULL,
+         enroll_until = ?
        WHERE id = ?`,
+      until,
       id,
     );
     update.toArray();
     if (update.rowsWritten === 0) {
       return false;
     }
-    console.log(`Secret reset: ${this.nameOf(id)} (${id})`);
-    // A socket that came with the secret mustn't outlive it: the board
-    // reconnects in seconds, and enrolls the secret it has
+    console.log(`Secret reset, may enroll until ${until}: ${this.nameOf(id)} (${id})`);
+    // A socket that came with an old secret mustn't outlive it, and one
+    // without lets the board enroll when it reconnects, in seconds. Its
+    // panels stay as they are: a board only redraws for new lines
     this.closeSocketsOf(id, "secret reset");
     return true;
   }
@@ -426,45 +442,70 @@ export class HymnBoard extends DurableObject<Env> {
   }
 
   /**
-   * Why a board's socket is refused for the secret it sent (none, or one
-   * from its upgrade's Authorization), or undefined if it may connect. A
-   * board without a secret takes the one it sends as its own.
+   * Whether a board's socket may connect with the secret it sent (none, or
+   * one from its upgrade's Authorization): `refusal` says why not, and
+   * `authenticated` whether it proved it's the board. See boards.ts.
    */
-  private async secretRefusal(
+  private async checkSecret(
     record: BoardRecord,
     secret: string | null | undefined,
-  ): Promise<string | undefined> {
+  ): Promise<{ refusal?: string; authenticated: boolean }> {
     if (secret === null) {
-      return "its Authorization isn't a secret";
+      return { refusal: "its Authorization isn't a secret", authenticated: false };
     }
     if (secret !== undefined) {
       const hash = await hashSecret(secret);
-      if (record.secret_hash === null) {
-        return this.enroll(record, hash) ? undefined : "another secret was enrolled first";
+      if (record.secret_hash !== null) {
+        return sameHash(hash, record.secret_hash)
+          ? { authenticated: true }
+          : { refusal: "its secret is wrong", authenticated: false };
       }
-      return sameHash(hash, record.secret_hash) ? undefined : "its secret is wrong";
+      if (enrolling(record)) {
+        return this.enroll(record, hash)
+          ? { authenticated: true }
+          : { refusal: "another secret was enrolled first", authenticated: false };
+      }
+      // Until an admin lets it enroll, as if it had sent none
+      console.log(`${record.name} (${record.id}) sent a secret, but may not enroll it now`);
     }
-    const required = await requireBoardSecretFor(this.env.FLAGS, record.id, record.name);
+    if (this.openSockets(record.id).some((ws) => this.liveWithSecret(ws))) {
+      return {
+        refusal: "it sent no secret, and its socket with one is open",
+        authenticated: false,
+      };
+    }
+    const required = await requireBoardSecretFor(this.env.FLAGS, record.id);
     return required === true
-      ? "it sent no secret, and require-board-secret is on for it"
-      : undefined;
+      ? {
+          refusal: "it sent no secret, and require-board-secret is on for it",
+          authenticated: false,
+        }
+      : { authenticated: false };
+  }
+
+  /** Whether a socket came with its board's secret and is still heard from. */
+  private liveWithSecret(ws: WebSocket): boolean {
+    const at = this.lastHeardFrom(ws);
+    return (
+      attachmentOf(ws)?.authenticated === true &&
+      at !== undefined &&
+      Date.now() - at < SOCKET_SILENT_MS
+    );
   }
 
   /**
-   * Takes the secret (`hash`) a board without one sent as its own. Whether
-   * it's the board's secret now (another socket's may have got there first).
+   * Takes the secret (`hash`) a board without one sent as its own, while it
+   * may enroll. Whether it's the board's secret now (another socket's may
+   * have got there first).
    */
   private enroll(record: BoardRecord, hash: string): boolean {
-    // A board from EXTRA_DEVICE_IDS gets a record of its own
     this.sql.exec(
-      `INSERT INTO boards (id, name, position, secret_hash, secret_set_at, secret_set_by)
-       VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM boards), ?, ?, 'enrolled')
-       ON CONFLICT (id) DO UPDATE SET secret_hash = excluded.secret_hash,
-         secret_set_at = excluded.secret_set_at, secret_set_by = excluded.secret_set_by
-       WHERE boards.secret_hash IS NULL`,
-      record.id,
-      record.name,
+      `UPDATE boards SET secret_hash = ?, secret_set_at = ?, secret_set_by = 'enrolled',
+         enroll_until = NULL
+       WHERE id = ? AND secret_hash IS NULL AND enroll_until > ?`,
       hash,
+      new Date().toISOString(),
+      record.id,
       new Date().toISOString(),
     );
     const stored = this.boardRecord(record.id)?.secret_hash;
@@ -505,7 +546,7 @@ export class HymnBoard extends DurableObject<Env> {
     const devices = this.sql.exec<Device>("SELECT * FROM devices").toArray();
     // A board set up that hasn't been heard from yet
     for (const record of records.values()) {
-      if (record.secret_set_by === "setup" && !devices.some((device) => device.id === record.id)) {
+      if (record.added_at !== null && !devices.some((device) => device.id === record.id)) {
         devices.push(neverSeen(record.id));
       }
     }
@@ -527,6 +568,8 @@ export class HymnBoard extends DurableObject<Env> {
           known: record !== undefined,
           secret_set_at: record?.secret_hash ? record.secret_set_at : null,
           secret_set_by: record?.secret_hash ? secretSetBy(record.secret_set_by) : null,
+          enroll_until:
+            record && record.secret_hash === null && enrolling(record) ? record.enroll_until : null,
         };
       })
       .toSorted((a, b) => positionOf(records.get(a.id)) - positionOf(records.get(b.id)));
@@ -594,7 +637,7 @@ export class HymnBoard extends DurableObject<Env> {
       return refused("Unknown device\n");
     }
     const { name } = record;
-    const refusal = await this.secretRefusal(
+    const { refusal, authenticated } = await this.checkSecret(
       record,
       bearerSecret(request.headers.get("Authorization")),
     );
@@ -622,6 +665,7 @@ export class HymnBoard extends DurableObject<Env> {
       version: this.env.CF_VERSION_METADATA.id,
       colo,
       timeZone: timeZoneOf(request),
+      authenticated,
     } satisfies SocketAttachment);
 
     const at = new Date(now).toISOString();
@@ -935,6 +979,11 @@ function refused(text: string): Response {
   });
 }
 
+/** Whether a board without a secret may enroll the one it sends now. */
+function enrolling(record: BoardRecord): boolean {
+  return record.enroll_until !== null && Date.parse(record.enroll_until) > Date.now();
+}
+
 function secretSetBy(by: string | null): "setup" | "enrolled" | null {
   return by === "setup" || by === "enrolled" ? by : null;
 }
@@ -988,6 +1037,7 @@ function attachmentOf(ws: WebSocket): SocketAttachment | undefined {
           : undefined,
       partialRefresh: "partialRefresh" in attachment && attachment.partialRefresh === true,
       gone: "gone" in attachment && attachment.gone === true,
+      authenticated: "authenticated" in attachment && attachment.authenticated === true,
     };
   }
   return undefined;

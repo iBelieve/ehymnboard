@@ -1,9 +1,19 @@
 // Board records and secrets (src/worker/boards.ts): who may open a socket,
-// trust on first use, "Set up a board", Reset secret and Flagship's
-// require-board-secret.
+// enrolling a secret while an admin lets a board, "Set up a board", Reset
+// secret and Flagship's require-board-secret.
 import { exports } from "cloudflare:workers";
-import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import type { BoardState } from "../src/shared/api";
+import { ENROLL_WINDOW_MS } from "../src/worker/boards";
 import { REQUIRE_BOARD_SECRET_FLAG } from "../src/worker/flags";
 import { deleteFlag, setBoardFlag } from "./flagship";
 import { type Ping, recordPings } from "./healthchecks";
@@ -42,7 +52,38 @@ afterEach(async () => {
     await admin("POST", `/api/boards/${id}/reset-secret`);
   }
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
+
+/** An admin's "Let it enroll" (or "Reset secret"). */
+async function letEnroll(id: string) {
+  expect((await admin("POST", `/api/boards/${id}/reset-secret`)).status).toBe(200);
+}
+
+/** Moves the clock (the Durable Object's too) past the hour boards may enroll in. */
+function afterTheHour() {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + ENROLL_WINDOW_MS + 60_000);
+}
+
+/** Opens a board's socket and keeps it open; closes it when the test ends. */
+async function keepOpen(deviceId: string, secret?: string): Promise<WebSocket> {
+  const res = await exports.default.fetch(
+    new Request(`${BASE}/ws?device_id=${deviceId}&firmware_version=v1&proto=2`, {
+      headers:
+        secret === undefined
+          ? { Upgrade: "websocket" }
+          : { Upgrade: "websocket", Authorization: `Bearer ${secret}` },
+    }),
+  );
+  const ws = res.webSocket;
+  if (!ws) {
+    throw new Error(`Refused: ${res.status}`);
+  }
+  ws.accept();
+  onTestFinished(() => ws.close(1000, "test over"));
+  return ws;
+}
 
 /**
  * Opens a board's socket as firmware with secrets does (its secret, if any,
@@ -82,6 +123,14 @@ async function state(): Promise<BoardState> {
 async function board(id: string) {
   return (await state()).devices.find((device) => device.id === id);
 }
+
+test("a fresh server lists no board until it's heard from", async () => {
+  // A fresh server (a preview, say) has the two records, but no board has
+  // checked in, so the page says so. This runs first, on this file's own storage
+  const ids = (await state()).devices.map((device) => device.id);
+  expect(ids).not.toContain(LEFT);
+  expect(ids).not.toContain(RIGHT);
+});
 
 test("the boards devices.ts had are known, by name and in order", async () => {
   expect(await connect(LEFT)).toBe(101);
@@ -126,21 +175,20 @@ test("refuses an Authorization that isn't a secret", async () => {
   expect((await board(LEFT))?.secret_set_by).toBeNull();
 });
 
-test("only boards set up are listed before they're heard from", async () => {
-  // A fresh server (a preview, say) has the two records, but no board has
-  // checked in, so the page says so
-  const devices = (await state()).devices;
-  expect(
-    devices.every((device) => device.last_seen !== null || device.secret_set_by === "setup"),
-  ).toBe(true);
-});
+describe("enrolling", () => {
+  test("a board without a secret enrolls the one it sends only while an admin lets it", async () => {
+    // Not before: anyone who knows a board's id could claim its secret
+    afterTheHour();
+    expect(await connect(LEFT, SECRET)).toBe(101);
+    expect(await board(LEFT)).toMatchObject({ secret_set_by: null, enroll_until: null });
+    vi.useRealTimers();
 
-describe("trust on first use", () => {
-  test("a known board without a secret takes the first one it sends as its own", async () => {
-    expect((await board(LEFT))?.secret_set_by).toBeNull();
+    await letEnroll(LEFT);
+    const until = (await board(LEFT))?.enroll_until;
+    expect(Date.parse(until ?? "") - Date.now()).toBeGreaterThan(ENROLL_WINDOW_MS - 60_000);
     expect(await connect(LEFT, SECRET)).toBe(101);
     const left = await board(LEFT);
-    expect(left?.secret_set_by).toBe("enrolled");
+    expect(left).toMatchObject({ secret_set_by: "enrolled", enroll_until: null });
     expect(left?.secret_set_at).not.toBeNull();
     expect(pings).toContainEqual({
       url: "https://hc-ping.com/a717c5f0-8a83-45f9-92a7-c79a21a437b4/log",
@@ -155,43 +203,63 @@ describe("trust on first use", () => {
     expect(await connect(LEFT, SECRET)).toBe(101);
   });
 
-  test("Reset secret closes the socket that came with it", async () => {
-    const res = await exports.default.fetch(
-      new Request(`${BASE}/ws?device_id=${LEFT}&firmware_version=v1&proto=2`, {
-        headers: { Upgrade: "websocket", Authorization: `Bearer ${OTHER_SECRET}` },
-      }),
-    );
-    const ws = res.webSocket!;
-    ws.accept();
+  test("the hour runs out", async () => {
+    await letEnroll(LEFT);
+    afterTheHour();
+    expect(await connect(LEFT, SECRET)).toBe(101);
+    expect(await board(LEFT)).toMatchObject({ secret_set_by: null, enroll_until: null });
+  });
+
+  test("a socket without the secret can't knock the board's off", async () => {
+    await letEnroll(LEFT);
+    const ws = await keepOpen(LEFT, SECRET);
+    expect(await connect(LEFT)).toBe(403);
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+    // The board itself reconnecting replaces it, as always
     const closed = new Promise<CloseEvent>((resolve) => ws.addEventListener("close", resolve));
-    expect((await admin("POST", `/api/boards/${LEFT}/reset-secret`)).status).toBe(200);
+    expect(await connect(LEFT, SECRET)).toBe(101);
+    expect((await closed).code).toBe(4000);
+    // And with no socket with its secret open, one without may connect again
+    expect(await connect(LEFT)).toBe(101);
+  });
+
+  test("Let it enroll closes the board's socket, so it reconnects to enroll", async () => {
+    afterTheHour();
+    const ws = await keepOpen(LEFT, OTHER_SECRET);
+    vi.useRealTimers();
+    const closed = new Promise<CloseEvent>((resolve) => ws.addEventListener("close", resolve));
+    await letEnroll(LEFT);
     expect((await closed).code).toBe(4000);
     expect((await board(LEFT))?.live).toBe(false);
   });
 
-  test("Reset secret undoes a wrong enrollment", async () => {
-    expect(await connect(LEFT, OTHER_SECRET)).toBe(101);
+  test("Reset secret undoes a wrong enrollment, and closes the socket that came with it", async () => {
+    await letEnroll(LEFT);
+    const ws = await keepOpen(LEFT, OTHER_SECRET);
     expect(await connect(LEFT, SECRET)).toBe(403);
+    const closed = new Promise<CloseEvent>((resolve) => ws.addEventListener("close", resolve));
     const res = await admin("POST", `/api/boards/${LEFT}/reset-secret`);
     expect(res.status).toBe(200);
+    expect((await closed).code).toBe(4000);
     const reset: BoardState = await res.json();
-    expect(reset.devices.find((device) => device.id === LEFT)?.secret_set_by).toBeNull();
+    expect(reset.devices.find((device) => device.id === LEFT)).toMatchObject({
+      secret_set_by: null,
+      live: false,
+    });
     expect(await connect(LEFT, SECRET)).toBe(101);
     expect(await connect(LEFT, OTHER_SECRET)).toBe(403);
   });
 
-  test("a board from EXTRA_DEVICE_IDS gets a record when it enrolls", async () => {
-    expect((await board(EXTRA))?.known ?? false).toBe(false);
+  test("a board from EXTRA_DEVICE_IDS never enrolls: it has no record to let", async () => {
     expect(await connect(EXTRA, SECRET)).toBe(101);
-    expect(await board(EXTRA)).toMatchObject({
-      known: true,
-      name: EXTRA,
-      secret_set_by: "enrolled",
-    });
-    expect(await connect(EXTRA, OTHER_SECRET)).toBe(403);
+    expect((await board(EXTRA))?.known).toBe(false);
+    expect((await admin("POST", `/api/boards/${EXTRA}/reset-secret`)).status).toBe(404);
+    expect(await connect(EXTRA, OTHER_SECRET)).toBe(101);
+    expect((await board(EXTRA))?.known).toBe(false);
   });
 
   test("two first secrets at once: only one wins", async () => {
+    await letEnroll(RIGHT);
     const statuses = await Promise.all([connect(RIGHT, SECRET), connect(RIGHT, OTHER_SECRET)]);
     expect(statuses.toSorted((a, b) => a - b)).toEqual([101, 403]);
     const winner = statuses[0] === 101 ? SECRET : OTHER_SECRET;
@@ -201,6 +269,7 @@ describe("trust on first use", () => {
 
 describe("require-board-secret, from Flagship", () => {
   test("refuses a board the flag is on for unless it sends its secret", async () => {
+    await letEnroll(LEFT);
     expect(await connect(LEFT, SECRET)).toBe(101);
     await requireSecretsFor([LEFT]);
     expect(await connect(LEFT)).toBe(403);
@@ -210,9 +279,13 @@ describe("require-board-secret, from Flagship", () => {
     expect(await connect(RIGHT)).toBe(101);
   });
 
-  test("a board without a secret can still enroll", async () => {
+  test("a board without a secret can still enroll, while an admin lets it", async () => {
     await requireSecretsFor([LEFT]);
     expect(await connect(LEFT)).toBe(403);
+    afterTheHour();
+    expect(await connect(LEFT, SECRET)).toBe(403);
+    vi.useRealTimers();
+    await letEnroll(LEFT);
     expect(await connect(LEFT, SECRET)).toBe(101);
   });
 });
@@ -242,6 +315,17 @@ describe("Set up a board", () => {
     expect(replaced).not.toBe(secret);
     expect(await connect(NEW, secret)).toBe(403);
     expect(await connect(NEW, replaced)).toBe(101);
+  });
+
+  test("a board set up stays listed when its secret is reset before it's heard from", async () => {
+    const UNSEEN = "0123456789ABCDEE";
+    expect((await admin("POST", "/api/boards", { id: UNSEEN, name: "Spare" })).status).toBe(201);
+    await letEnroll(UNSEEN);
+    expect(await board(UNSEEN)).toMatchObject({
+      known: true,
+      secret_set_by: null,
+      last_seen: null,
+    });
   });
 
   test("refuses a bad id or name, and anyone not signed in", async () => {
@@ -293,6 +377,10 @@ describe("editing a board", () => {
     for (const body of [
       { name: "" },
       { healthcheck_url: "http://insecure" },
+      { healthcheck_url: "https://hc-ping.com/check/" },
+      { healthcheck_url: "https://hc-ping.com/check?x=1" },
+      { healthcheck_url: "https://hc-ping.com/check#x" },
+      { healthcheck_url: "https://hc-ping.com/check?" },
       { healthcheck_url: 1 },
     ]) {
       expect((await admin("PATCH", `/api/boards/${RIGHT}`, body)).status).toBe(400);

@@ -36,6 +36,8 @@ export type DeviceWithName = Device & {
   /** When the board got its secret, and how; null while it has none. */
   secret_set_at: string | null;
   secret_set_by: "setup" | "enrolled" | null;
+  /** Until when it may enroll the secret it sends, while an admin lets it. */
+  enroll_until: string | null;
 };
 
 /** A board as the Worker's logs and healthchecks know it. */

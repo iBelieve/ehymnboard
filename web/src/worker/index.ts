@@ -122,6 +122,10 @@ app.get("/ws", async (c) => {
   if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
     return c.text("Expected a WebSocket upgrade\n", 426);
   }
+  // What can't be a board's id never wakes the Durable Object
+  if (!BOARD_ID_PATTERN.test(c.req.query("device_id") ?? "")) {
+    return c.text("Unknown device\n", 403);
+  }
   return board(c.env).fetch(c.req.raw);
 });
 
@@ -204,7 +208,8 @@ app.get("/device_booted", async (c) => {
         ota_at: otaAt,
       });
     } catch (error) {
-      // Still log the boot below, then fail the request
+      // Still log the boot below, then fail the request. Without the board's
+      // record there's no check to ping: its check notices it gone quiet
       failure =
         error instanceof Error ? error : new Error("Couldn't record the boot", { cause: error });
     }
@@ -455,8 +460,9 @@ app.patch("/api/boards/:id", requireAdmin, async (c) => {
 });
 
 /**
- * Forgets a board's secret, so the next one it sends is taken as its own:
- * undoes a wrong enrollment.
+ * Forgets a board's secret, if it has one, and lets the board enroll the next
+ * one it sends within the hour ("Let it enroll", or "Reset secret" to undo a
+ * wrong enrollment). Closes its socket, so it reconnects to enroll.
  */
 app.post("/api/boards/:id/reset-secret", requireAdmin, async (c) => {
   if (!(await board(c.env).resetSecret(c.req.param("id")))) {

@@ -59,8 +59,9 @@ export const MIGRATIONS: readonly string[] = [
   `,
   // 3: board records (see boards.ts), which were devices.ts: the boards the
   // server knows, with each one's name, place in the admin's list and
-  // healthchecks.io check, and the SHA-256 of its secret once it has one.
-  // The two boards there were start the list.
+  // healthchecks.io check, the SHA-256 of its secret once it has one, until
+  // when it may enroll one, and when "Set up a board" made it. The two
+  // boards there were start the list.
   `
   CREATE TABLE boards (
     id TEXT PRIMARY KEY,
@@ -69,7 +70,9 @@ export const MIGRATIONS: readonly string[] = [
     healthcheck_url TEXT,
     secret_hash TEXT,
     secret_set_at TEXT,
-    secret_set_by TEXT
+    secret_set_by TEXT,
+    enroll_until TEXT,
+    added_at TEXT
   );
   INSERT INTO boards (id, name, position, healthcheck_url) VALUES
     ('E6614103E71F8D26', 'Left Hymn Board', 1,
