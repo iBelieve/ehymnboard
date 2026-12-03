@@ -22,16 +22,7 @@
 // the image for the A/B bootloader's other slot, reboots into it and commits
 // it, and the admin page shows the board on the new version.
 import { OtaBuild } from "../../device/emulator/src/ota-image.ts";
-import { expect, FIRMWARE, publishRelease, test } from "./fixtures.ts";
-
-/**
- * A Firmware cell's text on `version`. A rollback stays noted under the
- * version until a board next installs one, as it may from a run before on
- * a server other than the tests' own.
- */
-function onVersion(version: string) {
-  return new RegExp(`^${version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`);
-}
+import { expect, FIRMWARE, onVersion, publishRelease, test } from "./fixtures.ts";
 
 test("a published release is installed over the air and reported", async ({
   admin,
@@ -51,38 +42,16 @@ test("a published release is installed over the air and reported", async ({
   await expect(await admin.boardField(board.id, "Firmware")).toHaveText(onVersion(build.version), {
     useInnerText: true,
   });
-  const shown = board.emu.displays.length;
-  expect(shown).toBe(3);
+  expect(board.emu.displays.length).toBe(3);
 
   // A new release is published.
   await publishRelease(request, NEXT, build.bundleFor(NEXT));
   await admin.openBoards();
   await expect(admin.page.getByText(`Latest firmware ${NEXT}`)).toBeVisible();
 
-  // The server pushes the new version to the board at once; it downloads and
-  // verifies it, and the bootloader starts it from slot B.
-  await board.untilSerial(`OTA: updating from ${build.version} to ${NEXT}`, 30_000);
-  await board.untilSerial("OTA: downloaded and verified", 180_000);
-  await board.untilSerial(`Firmware version: ${NEXT}`, 60_000);
-  await board.untilSerial("OTA: running from slot B, A/B bootloader", 30_000);
-  await board.untilSerial("OTA: running newly installed firmware", 30_000);
-  // Once its socket is live on the new release, it commits it.
-  await board.untilSerial("OTA: firmware is healthy, committing", 120_000);
-  await board.untilSerial(`OTA: firmware is up to date (${NEXT})`, 120_000);
-  expect(board.emu.reboots, "one reboot, into the new release").toBe(1);
-
-  // The admin shows the board on the new release...
+  // The board installs it, keeping its panels, and the admin shows it on it.
+  await board.installs(build.version, NEXT);
   await expect(await admin.boardField(board.id, "Firmware")).toHaveText(onVersion(NEXT), {
     useInnerText: true,
   });
-  // ...and the update kept its saved screens: nothing downloaded or redrawn.
-  const after = await board.quiet(60_000);
-  expect(after.images).toEqual([]);
-  expect(board.emu.displays.length).toBe(shown);
-
-  // It stays on the new release: no second download.
-  const downloads = board.emu.net.requests.filter((r) => r.path === "/firmware/image");
-  expect(downloads.map((r) => [r.query.target_version, r.query.slot, r.status])).toEqual([
-    [NEXT, "b", 200],
-  ]);
 });

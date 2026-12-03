@@ -65,6 +65,10 @@ The release key's private half is the `OTA_SIGNING_KEY` secret of the repository
 2. In the repository's Settings, Environments, make an environment named `release`, with yourself as a required reviewer.
 3. Add the secret `OTA_SIGNING_KEY` to it: the private key's PEM file, whole.
 
+To send a release to the boards, an admin opens the admin's Hymn Boards page, which lists the newest ten releases under Releases, and clicks Install… then Install on every board on one. The server downloads its bundle and version from GitHub and checks both images' signatures with the release key's public half (the Worker's `OTA_PUBLIC_KEY`, see [web/README.md](../web/README.md#firmware-releases)) before it offers it, as an upload would be offered; it refuses a release that isn't signed for both slots, whose images aren't of its version or of one release, or whose trailers a board would refuse. It also refuses a release older than the one offered now, as the boards would (none goes back to an older release). The page shows which release the boards are offered ("Offered to the boards"); the Firmware column shows which run it. The boards install it as below, keeping their panels.
+
+Boards from before signing can't install a release: keep the bridge bundle offered until every board runs it (see [Releasing an update](#releasing-an-update)). While the boards are offered firmware that isn't signed, as the bridge's isn't, the page warns of this before it installs a release.
+
 A build of your own, signed on your computer, still uploads as before (see [Releasing an update](#releasing-an-update)).
 
 ### Compiling
@@ -228,7 +232,7 @@ malloc or free runs.
 
 #### Releasing an update
 
-Take the OTA bundle from a GitHub release (see [Releases](#releases)), or build with the signing key (see [Signing](#signing)), then upload the OTA
+Install a GitHub release from the Hymn Boards page (see [Releases](#releases)). Or take the OTA bundle from a GitHub release, or build with the signing key (see [Signing](#signing)), then upload the OTA
 bundle (both slots' signed images, `ehymnboard_ota_bundle.bin`, or the bridge
 bundle, `ehymnboard_ota_bridge_bundle.bin`, while boards from before signing
 are in the field) and its version, with an admin's API key (from

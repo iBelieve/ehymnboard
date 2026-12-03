@@ -22,7 +22,7 @@
 // serial port), makes the board's record on the server, writes the secret
 // the server made, gives it its WiFi networks and restarts it. Its panels
 // don't change.
-import { type Board, expect, test } from "./fixtures.ts";
+import { type Board, expect, screenshot, test } from "./fixtures.ts";
 import { FAKE_SERIAL, connectBoard, plugIn } from "./serial.ts";
 
 test.use({ viewport: { width: 900, height: 1000 }, deviceScaleFactor: 2 });
@@ -57,11 +57,7 @@ test("a board is set up over USB from the admin page, and its panels don't chang
   // its first boot, and made a secret of its own
   expect(before).toMatchObject({ secret: true, networks: ["SSID_1", "SSID_2"] });
 
-  const shot = async (name: string) => {
-    const file = testInfo.outputPath(name);
-    await page.screenshot({ path: file, fullPage: true });
-    await testInfo.attach(name, { path: file, contentType: "image/png" });
-  };
+  const shot = (name: string) => screenshot(page, testInfo, name);
 
   try {
     await admin.openBoards();

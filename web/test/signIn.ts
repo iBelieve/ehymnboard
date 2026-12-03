@@ -18,6 +18,22 @@ export function post(path: string, body: unknown, headers: Record<string, string
   );
 }
 
+/** A JSON request from the admin page, signed in as `auth` says. */
+export function jsonRequest(
+  method: string,
+  path: string,
+  body: unknown,
+  auth: Record<string, string>,
+) {
+  return exports.default.fetch(
+    new Request(`${BASE}${path}`, {
+      method,
+      headers: { ...auth, Origin: BASE, "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+  );
+}
+
 let addresses = 0;
 
 /**
