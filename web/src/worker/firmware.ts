@@ -12,6 +12,8 @@
 // Must match the device: images are written to flash in 256-byte pages and a
 // slot is 1000 KB
 export const FIRMWARE_PAGE_SIZE = 256;
+// Versions are at most 47 characters
+export const FIRMWARE_VERSION_PATTERN = /^[0-9A-Za-z._-]{1,47}$/;
 export const FIRMWARE_MAX_SIZE = 1000 * 1024;
 
 const BUNDLE_MAGIC = new TextEncoder().encode("EHBOTA2\0");
@@ -74,4 +76,91 @@ export function slotImage(upload: Bytes, slot: string | undefined): ArrayBuffer 
     return null;
   }
   return (slot === "b" ? images[1] : images[0])?.slice().buffer ?? null;
+}
+
+// Signed images (device/src/signed_image.h): the binary in whole pages, then a
+// 256-byte trailer: a magic, the slot it was linked for (0 for A, 1 for B),
+// the release number and the binary's length (little-endian 32-bit), the
+// version (48 bytes, NUL-padded), and last an ECDSA P-256 signature (r then
+// s) of SHA-256 over everything before it.
+const SIGNED_MAGIC = new TextEncoder().encode("EHBSIG1\0");
+const TRAILER_SIZE = 256;
+const SIGNATURE_SIZE = 64;
+const VERSION_SIZE = 48;
+const SLOTS = ["A", "B"] as const;
+
+/** A signed image's trailer. */
+export type SignedImage = { slot: number; release: number; version: string };
+
+/** A signed image's trailer, unchecked, or why it has none. */
+export function signedImage(image: Bytes): SignedImage | string {
+  if (image.length < TRAILER_SIZE + FIRMWARE_PAGE_SIZE || image.length % FIRMWARE_PAGE_SIZE) {
+    return "isn't whole pages with a trailer";
+  }
+  const fields = image.subarray(image.length - TRAILER_SIZE);
+  if (!SIGNED_MAGIC.every((byte, i) => fields[i] === byte)) {
+    return "isn't signed";
+  }
+  const view = new DataView(fields.buffer, fields.byteOffset, fields.byteLength);
+  const at = SIGNED_MAGIC.length;
+  const version = fields.subarray(at + 12, at + 12 + VERSION_SIZE);
+  const end = version.indexOf(0);
+  return {
+    slot: view.getUint8(at),
+    release: view.getUint32(at + 4, true),
+    version: new TextDecoder().decode(end < 0 ? version : version.subarray(0, end)),
+  };
+}
+
+/** The release key's public half (device/certs/ota-signing.pub.pem), from its PEM. */
+export async function importOtaKey(pem: string): Promise<CryptoKey> {
+  const base64 = pem.replace(/-----(BEGIN|END) PUBLIC KEY-----|\s/g, "");
+  const der = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  return crypto.subtle.importKey("spki", der, { name: "ECDSA", namedCurve: "P-256" }, false, [
+    "verify",
+  ]);
+}
+
+/**
+ * Why a release's OTA bundle can't be offered to the boards as `version`, if
+ * it can't: it must hold slot A's image then slot B's, each signed with
+ * `key` for its slot, both of `version` and of one release. The boards check
+ * each image again; this is so the server never offers one they'd refuse.
+ */
+export async function releaseError(
+  bundle: Bytes,
+  version: string,
+  key: CryptoKey,
+): Promise<string | null> {
+  const error = uploadError(bundle);
+  const images = splitImages(bundle);
+  if (error || typeof images === "string" || images.length !== 2) {
+    return error ?? "It isn't a bundle of both slots' images";
+  }
+  const signed: SignedImage[] = [];
+  for (const [slot, image] of images.entries()) {
+    const name = SLOTS[slot] ?? "?";
+    const fields = signedImage(image);
+    if (typeof fields === "string") {
+      return `Slot ${name}'s image ${fields}`;
+    }
+    const signature = image.subarray(image.length - SIGNATURE_SIZE);
+    const message = image.subarray(0, image.length - SIGNATURE_SIZE);
+    if (
+      !(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, signature, message))
+    ) {
+      return `Slot ${name}'s image isn't signed with the release key`;
+    }
+    if (fields.slot !== slot) {
+      return `Slot ${name}'s image is for slot ${SLOTS[fields.slot] ?? fields.slot}`;
+    }
+    if (fields.version !== version) {
+      return `Slot ${name}'s image is version ${fields.version}, not ${version}`;
+    }
+    signed.push(fields);
+  }
+  if (signed[0]?.release !== signed[1]?.release) {
+    return "Its images are of different releases";
+  }
+  return null;
 }

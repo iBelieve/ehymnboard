@@ -57,6 +57,19 @@ export type FirmwareInfo = {
   size: number;
   sha256: string;
   uploaded_at: string;
+  /** The GitHub release's tag, if it was installed from one. */
+  release: string | null;
+};
+
+/** A firmware release on GitHub, as the admin lists it to install. */
+export type Release = {
+  tag: string;
+  name: string;
+  /** Its page on GitHub. */
+  url: string;
+  publishedAt: string;
+  /** Whether it has the firmware attached (release.yml does it). */
+  installable: boolean;
 };
 
 export type BoardState = {

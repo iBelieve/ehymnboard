@@ -10,4 +10,15 @@ interface Env {
   // Comma-separated board IDs allowed on /ws besides the known boards: the
   // e2e tests' emulated board. Unset in production.
   EXTRA_DEVICE_IDS?: string;
+  // The release key's public half (device/certs/ota-signing.pub.pem), PEM,
+  // which "Install on boards" checks a GitHub release's images with (see
+  // releases.ts). Unset, no release can be installed from GitHub.
+  OTA_PUBLIC_KEY?: string;
+  // Where releases come from: GitHub's API (https://api.github.com, or the
+  // e2e tests' stand-in) and the repository (iBelieve/ehymnboard)
+  GITHUB_API?: string;
+  RELEASES_REPO?: string;
+  // A GitHub token, optional, for more than GitHub's 60 unauthenticated
+  // requests an hour (shared with whatever else uses the Worker's address)
+  GITHUB_TOKEN?: string;
 }

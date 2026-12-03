@@ -1,6 +1,13 @@
 import { describe, expect, test } from "vitest";
-import { FIRMWARE_MAX_SIZE, slotImage, uploadError } from "../src/worker/firmware";
+import {
+  FIRMWARE_MAX_SIZE,
+  importOtaKey,
+  releaseError,
+  slotImage,
+  uploadError,
+} from "../src/worker/firmware";
 import { bundle } from "./bundle";
+import { otherKey, signedBundle, signedImage, TEST_OTA_PUBLIC_KEY } from "./signed";
 
 /** What a board would download */
 function bytes(image: ArrayBuffer | null) {
@@ -50,5 +57,60 @@ describe("a single image, from before the A/B bootloader", () => {
     expect(uploadError(new Uint8Array(0))).toBe("Image is empty");
     expect(uploadError(new Uint8Array(100))).toMatch(/multiple of 256/);
     expect(uploadError(new Uint8Array(1001 * 1024))).toMatch(/larger/);
+  });
+});
+
+describe("a release's bundle", () => {
+  const VERSION = "abc1234-20261203120000";
+  const binary = new Uint8Array(1000).fill(0x42);
+  const release = 1_765_000_000;
+  const key = importOtaKey(TEST_OTA_PUBLIC_KEY);
+  const check = async (upload: Uint8Array<ArrayBuffer>, version = VERSION) =>
+    releaseError(upload, version, await key);
+  const image = (slot: number, fields: { release?: number; version?: string } = {}) =>
+    signedImage(binary, { slot, release, version: VERSION, ...fields });
+
+  test("is offered when both slots' images are signed with the release key", async () => {
+    expect(await check(await signedBundle(VERSION, release))).toBeNull();
+  });
+
+  test("isn't, signed with another key", async () => {
+    const other = await otherKey();
+    const a = await signedImage(binary, { slot: 0, release, version: VERSION }, other);
+    expect(await check(bundle(a, await image(1)))).toBe(
+      "Slot A's image isn't signed with the release key",
+    );
+  });
+
+  test("isn't, with a byte changed", async () => {
+    const b = await image(1);
+    b[100] = (b[100] ?? 0) ^ 1;
+    expect(await check(bundle(await image(0), b))).toBe(
+      "Slot B's image isn't signed with the release key",
+    );
+  });
+
+  test("isn't, with its slots swapped", async () => {
+    expect(await check(bundle(await image(1), await image(0)))).toBe(
+      "Slot A's image is for slot B",
+    );
+  });
+
+  test("isn't, of another version, or of two releases", async () => {
+    expect(await check(await signedBundle(VERSION), "def5678-20261203120000")).toBe(
+      "Slot A's image is version abc1234-20261203120000, not def5678-20261203120000",
+    );
+    expect(await check(bundle(await image(0), await image(1, { release: release + 1 })))).toBe(
+      "Its images are of different releases",
+    );
+  });
+
+  test("isn't, unsigned, or a single image", async () => {
+    const page = new Uint8Array(256);
+    expect(await check(bundle(page, page))).toBe("Slot A's image isn't whole pages with a trailer");
+    const unsigned = new Uint8Array(1024).fill(0xa);
+    expect(await check(bundle(unsigned, unsigned))).toBe("Slot A's image isn't signed");
+    expect(await check(await image(0))).toBe("It isn't a bundle of both slots' images");
+    expect(await check(bundle(A, new Uint8Array(0)))).toBe("Image is empty");
   });
 });

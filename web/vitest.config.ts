@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
@@ -28,6 +29,8 @@ export default defineConfig({
                 SETUP_PASSWORD: "setup-secret",
                 EXTRA_DEVICE_IDS: "0000000000000000, 1111111111111111",
                 HEALTHCHECKS: "on",
+                // The test key's public half: test/signed.ts signs with it
+                OTA_PUBLIC_KEY: readFileSync("../device/certs/test/ota-signing.pub.pem", "utf8"),
               },
             },
           }),
@@ -45,6 +48,7 @@ export default defineConfig({
             "test/boards.test.ts",
             "test/accounts.test.ts",
             "test/account-migrations.test.ts",
+            "test/releases.test.ts",
           ],
         },
       },

@@ -608,7 +608,9 @@ export class HymnBoard extends DurableObject<Env> {
   getFirmwareInfo(): FirmwareInfo | null {
     return (
       this.sql
-        .exec<FirmwareInfo>("SELECT version, size, sha256, uploaded_at FROM firmware WHERE id = 1")
+        .exec<FirmwareInfo>(
+          "SELECT version, size, sha256, uploaded_at, release FROM firmware WHERE id = 1",
+        )
         .toArray()[0] ?? null
     );
   }
@@ -622,22 +624,29 @@ export class HymnBoard extends DurableObject<Env> {
     return this.sql.exec<FirmwareRow>("SELECT * FROM firmware WHERE id = 1").toArray()[0] ?? null;
   }
 
-  async saveFirmware(version: string, image: ArrayBuffer): Promise<FirmwareInfo> {
+  /** Offers firmware to the boards: uploaded, or the GitHub release tagged `release`. */
+  async saveFirmware(
+    version: string,
+    image: ArrayBuffer,
+    release: string | null = null,
+  ): Promise<FirmwareInfo> {
     const digest = await crypto.subtle.digest("SHA-256", image);
     const info: FirmwareInfo = {
       version,
       size: image.byteLength,
       sha256: toHex(digest),
       uploaded_at: new Date().toISOString(),
+      release,
     };
     this.sql.exec(
-      `INSERT OR REPLACE INTO firmware (id, version, size, sha256, uploaded_at, image)
-       VALUES (1, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO firmware (id, version, size, sha256, uploaded_at, image, release)
+       VALUES (1, ?, ?, ?, ?, ?, ?)`,
       info.version,
       info.size,
       info.sha256,
       info.uploaded_at,
       image,
+      info.release,
     );
     await this.broadcastState();
     return info;

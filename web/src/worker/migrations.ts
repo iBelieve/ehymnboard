@@ -80,6 +80,11 @@ export const MIGRATIONS: readonly string[] = [
     ('E661A4D41787452B', 'Right Hymn Board', 2,
       'https://hc-ping.com/6c7ef2cb-71b8-492e-9e11-4ddfacf29d0c');
   `,
+  // 4: the GitHub release the firmware came from, if it came from one
+  // ("Install on boards", releases.ts)
+  `
+  ALTER TABLE firmware ADD COLUMN release TEXT;
+  `,
 ];
 
 /**

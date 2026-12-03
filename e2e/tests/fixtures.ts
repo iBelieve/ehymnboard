@@ -79,6 +79,22 @@ export async function publishRelease(
   expect(response.status(), await response.text()).toBe(201);
 }
 
+/**
+ * A Firmware cell's text on `version`. A rollback stays noted under the
+ * version until a board next installs one, as it may from a run before on
+ * a server other than the tests' own.
+ */
+export function onVersion(version: string) {
+  return new RegExp(`^${version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`);
+}
+
+/** A screenshot of the whole page, attached to the test's report as `name`. */
+export async function screenshot(page: Page, testInfo: TestInfo, name: string) {
+  const file = testInfo.outputPath(name);
+  await page.screenshot({ path: file, fullPage: true });
+  await testInfo.attach(name, { path: file, contentType: "image/png" });
+}
+
 /** The version and OTA bundle of the firmware under test, from its build directory. */
 function buildRelease() {
   const dir = path.dirname(FIRMWARE);
@@ -335,6 +351,29 @@ export class Board {
   /** Runs until the firmware prints `text`, from where the last wait stopped. */
   async untilSerial(text: string | RegExp, ms = 120_000) {
     this.#at = await this.emu.untilSerial(text, ms, this.#at);
+  }
+
+  /**
+   * Runs until the board, offered `to` while it runs `from`, downloads and
+   * verifies it, reboots into it from slot B and commits it.
+   */
+  async installs(from: string, to: string) {
+    // The server pushes the new version to the board at once; it downloads
+    // and verifies it, and the bootloader starts it from slot B.
+    await this.untilSerial(`OTA: updating from ${from} to ${to}`, 30_000);
+    await this.untilSerial("OTA: downloaded and verified", 180_000);
+    await this.untilSerial(`Firmware version: ${to}`, 60_000);
+    await this.untilSerial("OTA: running from slot B, A/B bootloader", 30_000);
+    await this.untilSerial("OTA: running newly installed firmware", 30_000);
+    // Once its socket is live on the new release, it commits it.
+    await this.untilSerial("OTA: firmware is healthy, committing", 120_000);
+    await this.untilSerial(`OTA: firmware is up to date (${to})`, 120_000);
+    expect(this.emu.reboots, "one reboot, into the new release").toBe(1);
+    // It stays on the new release: one download, of slot B's image.
+    const downloads = this.emu.net.requests.filter((r) => r.path === "/firmware/image");
+    expect(downloads.map((r) => [r.query.target_version, r.query.slot, r.status])).toEqual([
+      [to, "b", 200],
+    ]);
   }
 
   powerCycle() {

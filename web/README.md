@@ -219,6 +219,24 @@ The Worker's secrets, `BETTER_AUTH_SECRET` and `SETUP_PASSWORD` (see
 deploy of any new Worker. Once the first account exists, `SETUP_PASSWORD`
 does nothing, so it can be deleted.
 
+### Firmware releases
+
+The Hymn Boards page lists the newest firmware releases on GitHub and installs
+one on the boards (see device/README.md, "Releases"). The Worker downloads the
+release's OTA bundle and checks its signatures before it offers it
+(`src/worker/releases.ts`), with these vars:
+
+| Var              | What it's for                                                                                                                                                                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `OTA_PUBLIC_KEY` | The release key's public half: `device/certs/ota-signing.pub.pem`'s text. Without it, nothing installs from GitHub (uploads still work)                                                                |
+| `GITHUB_TOKEN`   | Optional secret: a fine-grained token with read-only access to public repositories, for GitHub's limit of 5,000 requests an hour instead of 60 per address, which the Worker shares with other Workers |
+| `GITHUB_API`     | GitHub's API, `https://api.github.com` unless set (the e2e tests point it at a stand-in)                                                                                                               |
+| `RELEASES_REPO`  | The repository whose releases are listed, `iBelieve/ehymnboard` unless set                                                                                                                             |
+
+Set `OTA_PUBLIC_KEY` with `pnpm exec wrangler secret put OTA_PUBLIC_KEY < ../device/certs/ota-signing.pub.pem`
+(it isn't secret, but a secret keeps its line breaks and outlives deploys),
+and the same with `wrangler preview base-config secret put` for previews.
+
 ### Previews
 
 Every push to another branch that changes the web app gets its own
