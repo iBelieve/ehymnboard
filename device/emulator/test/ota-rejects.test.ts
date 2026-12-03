@@ -85,7 +85,7 @@ test("rejects an image from before signing (AES encrypted)", () => {
   assertStillRunning(offer(image, refusing("it isn't signed")));
 });
 
-test("doesn't download a refused image again until another version is offered", () => {
+test("doesn't download a refused image again for six hours, unless another version is offered", () => {
   const emu = offer(build.imageFor(NEXT, 0), refusing("it's for the other slot"));
   waitForFirstImages(emu, 120_000);
   // Past the next hourly check, and with the version pushed on the socket
@@ -96,6 +96,9 @@ test("doesn't download a refused image again until another version is offered", 
   emu.run(61 * 60_000);
   assert.equal(downloads(emu), 1, "the refused image only once");
   assert.ok(count(emu, `OTA: server offers ${NEXT}, whose image was refused, skipping`) >= 1);
+  // Six hours on, in case an admin uploaded a fixed image under that version
+  emu.run(6 * 60 * 60_000);
+  assert.equal(downloads(emu), 2, "the refused image again after six hours");
 
   const later = build.nextVersion("ota3");
   emu.server.setFirmware({ version: later, images: build.imagesFor(later) });

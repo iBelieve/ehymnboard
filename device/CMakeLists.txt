@@ -78,6 +78,24 @@ else()
         message(WARNING "No EHYMNBOARD_OTA_SIGNING_KEY: the build makes no OTA images, only the UF2s")
     endif()
 endif()
+if (EHYMNBOARD_OTA_SIGNING_KEY)
+    # Relative to this directory, where README.md has it made
+    get_filename_component(EHYMNBOARD_OTA_SIGNING_KEY ${EHYMNBOARD_OTA_SIGNING_KEY} ABSOLUTE
+        BASE_DIR ${CMAKE_CURRENT_LIST_DIR})
+    if (NOT EXISTS ${EHYMNBOARD_OTA_SIGNING_KEY})
+        message(FATAL_ERROR "EHYMNBOARD_OTA_SIGNING_KEY: no ${EHYMNBOARD_OTA_SIGNING_KEY}")
+    endif()
+endif()
+
+# WiFi networks compiled in (src/secrets.h), which a board joins while its
+# config has none. Boards in the field from before the board config know no
+# others, so a build for them needs these; but signed images aren't
+# encrypted, so a real build with them makes only the sealed bridge bundle.
+option(EHYMNBOARD_BUILD_NETWORKS "Compile in src/secrets.h's WiFi networks" ON)
+if (EHYMNBOARD_BUILD_NETWORKS AND NOT EXISTS ${CMAKE_CURRENT_LIST_DIR}/src/secrets.h)
+    message(FATAL_ERROR "No src/secrets.h: copy src/secrets.example.h and add the networks, or configure "
+        "with -DEHYMNBOARD_BUILD_NETWORKS=OFF for a build that joins only the networks in each board's config")
+endif()
 
 # The image scripts' signing and sealing need pycryptodome, a uv dev dependency: use
 # the uv environment (`uv sync`) when there is one
@@ -108,12 +126,13 @@ endfunction()
 
 # Flash layout, as in src/boot_control.h: the bootloader in the first three
 # sectors of its area (BOOTLOADER_MAX_SIZE, leaving room for a second copy
-# later), and the two slots (each less the image's 256-byte trailer)
+# later), and the two slots (each less the signed image's 256-byte trailer,
+# and the bridge image's second; see cmake/ota_image.py)
 set(EHB_BOOTLOADER_ORIGIN 0x10001000)
 set(EHB_BOOTLOADER_LENGTH 0x3000)
 set(EHB_SLOT_A_ORIGIN 0x1000A000)
 set(EHB_SLOT_B_ORIGIN 0x10104000)
-set(EHB_SLOT_LENGTH 0xF9F00)
+set(EHB_SLOT_LENGTH 0xF9E00)
 
 # CI passes -DWERROR=ON; warnings are treated as errors there, so fix any
 # warnings before pushing
@@ -206,6 +225,9 @@ function(ehymnboard_use_tls target)
     target_link_libraries(${target} pico_lwip_mbedtls pico_mbedtls)
     if (EHYMNBOARD_TEST_ROOT_CA)
         target_compile_definitions(${target} PRIVATE EHYMNBOARD_TEST_ROOT_CA=1)
+    endif()
+    if (EHYMNBOARD_BUILD_NETWORKS)
+        target_compile_definitions(${target} PRIVATE EHYMNBOARD_BUILD_NETWORKS=1)
     endif()
 endfunction()
 
@@ -352,14 +374,19 @@ pico_add_extra_outputs(ehymnboard)
 # firmware that checks signatures.
 #
 # Signed images aren't encrypted, and anyone can download what the server
-# serves, so a real build with WiFi passphrases compiled in (src/secrets.h)
-# makes only the bridge bundle, whose images are sealed.
+# serves, so a real build with WiFi passphrases compiled in
+# (EHYMNBOARD_BUILD_NETWORKS) makes only the bridge bundle, whose images are
+# sealed.
 set(OTA_BUNDLE_KINDS ota_bridge)
-if (EHYMNBOARD_TEST_ROOT_CA OR NOT EXISTS ${CMAKE_CURRENT_LIST_DIR}/src/secrets.h)
+if (EHYMNBOARD_TEST_ROOT_CA OR NOT EHYMNBOARD_BUILD_NETWORKS)
     list(APPEND OTA_BUNDLE_KINDS ota)
-elseif (EHYMNBOARD_OTA_SIGNING_KEY)
-    message(WARNING "src/secrets.h's WiFi passphrases are compiled in, so the build makes only the "
-        "sealed bridge bundle, not ehymnboard_ota_bundle.bin: signed images aren't encrypted")
+else()
+    # Nor leave one from an earlier configuration to be uploaded by mistake
+    file(REMOVE ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_ota_bundle.bin)
+    if (EHYMNBOARD_OTA_SIGNING_KEY)
+        message(WARNING "src/secrets.h's WiFi passphrases are compiled in, so the build makes only the "
+            "sealed bridge bundle, not ehymnboard_ota_bundle.bin: signed images aren't encrypted")
+    endif()
 endif()
 if (EHYMNBOARD_OTA_SIGNING_KEY)
     foreach(kind ${OTA_BUNDLE_KINDS})

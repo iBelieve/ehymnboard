@@ -568,15 +568,24 @@ static bool commit_check_passed()
     return false;
 }
 
-// A version whose image this boot refused (unsigned, badly signed, for the
-// other slot, older): the server would hand out the same image again, so it
-// isn't downloaded again until the server offers another version
+// A version whose image was refused (unsigned, badly signed, for the other
+// slot, older): the server would hand out the same image again, so it isn't
+// downloaded again for a while, unless the server offers another version.
+// Not for good, as an admin may upload a fixed image under the same version.
 static std::string refused_version;
+static absolute_time_t refused_until;
+static constexpr int64_t REFUSAL_US = 6LL * 60 * 60 * 1000 * 1000;
+
+static bool refused(const std::string &version)
+{
+    return version == refused_version && absolute_time_diff_us(get_absolute_time(), refused_until) > 0;
+}
 
 static bool refuse_update(const std::string &version, const char *why)
 {
     printf("OTA: refusing the image: %s\n", why);
     refused_version = version;
+    refused_until = make_timeout_time_us(REFUSAL_US);
     return true;
 }
 
@@ -609,7 +618,7 @@ static bool ota_check_for_update()
         return true;
     }
 
-    if (version == refused_version)
+    if (refused(version))
     {
         printf("OTA: server offers %s, whose image was refused, skipping\n", version.c_str());
         return true;
@@ -643,9 +652,15 @@ static bool ota_check_for_update()
 
     long_watchdog_update();
 
-    if (const auto why = check_update(size, version); !why.empty())
+    const auto check = check_update(size, version);
+    if (!check.failure.empty())
     {
-        return refuse_update(version, why.c_str());
+        printf("OTA: couldn't check the image: %s\n", check.failure.c_str());
+        return false;
+    }
+    if (!check.refusal.empty())
+    {
+        return refuse_update(version, check.refusal.c_str());
     }
 
     if (!update_runs_in_its_slot())
@@ -681,7 +696,7 @@ static bool new_offer(bool live, const std::string &offered_version)
 {
     static std::string last_offer;
     if (!live || offered_version.empty() || offered_version == FIRMWARE_VERSION || offered_version == last_offer ||
-        offered_version == rejected_version() || offered_version == refused_version)
+        offered_version == rejected_version() || refused(offered_version))
     {
         return false;
     }

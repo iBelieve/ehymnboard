@@ -8,7 +8,7 @@ Make sure you install the Raspberry Pi Pico SDK.
 
 ### WiFi Configuration
 
-Copy `secrets.example.h` to `secrets.h` and replace the example config with one or more WiFi SSID and passphrase entries. A board joins these only while it has no networks of its own (see [Board config](#board-config)). The file is optional: a build without it joins only the networks in each board's config.
+Copy `secrets.example.h` to `secrets.h` and replace the example config with one or more WiFi SSID and passphrase entries. A board joins these only while it has no networks of its own (see [Board config](#board-config)). A build configured with `-DEHYMNBOARD_BUILD_NETWORKS=OFF` leaves them out, and joins only the networks in each board's config.
 
 ### Board config
 
@@ -41,11 +41,13 @@ openssl pkey -in ota-signing.key -pubout -out certs/ota-signing.pub.pem
 
 Copy `secrets.example.cmake` to `secrets.cmake` and set `EHYMNBOARD_OTA_SIGNING_KEY` to the private key's path; without it a build makes the UF2s but no OTA images. Keep the private key out of the repository, and don't lose it: boards take updates signed with no other key, so a new pair means a USB visit to every board.
 
-Each image ends in a 256-byte trailer (`src/signed_image.h`) naming the slot it was linked for, its version and its release number (the commit's timestamp), signed over the whole image. A board refuses an image that isn't signed with the release key, is for the other slot, isn't the version the server offered, or is an older release than the firmware it's running, so the server can't roll it back. It doesn't download a version it refused again until it reboots, so a refused release costs one download, not one every few minutes.
+Each image ends in a 256-byte trailer (`src/signed_image.h`) naming the slot it was linked for, its version and its release number (the commit's timestamp), signed over the whole image. A board refuses an image that isn't signed with the release key, is for the other slot, isn't the version the server offered, or is an older release than the firmware it's running, so the server can't roll it back. It doesn't download a version it refused again for six hours, unless the server offers another, so a refused release costs a few downloads a day rather than one every few minutes. (A check that couldn't finish, as when mbedTLS runs out of memory, isn't a refusal: it's tried again in five minutes.)
 
 Boards from before signing (a0e76ad) install only images AES-encrypted with the key they were built with, `PFB_AES_KEY` in `secrets.cmake`. So the build also seals its signed images with that key into a bridge bundle, `ehymnboard_ota_bridge_bundle.bin`, which moves those boards to firmware that checks signatures. Keep `PFB_AES_KEY` as the boards in the field were built with.
 
-Signed images aren't encrypted, and anyone can download what the server serves. So while `src/secrets.h` compiles WiFi passphrases in, a real build makes only the sealed bridge bundle, not the plain `ehymnboard_ota_bundle.bin`; a build without it makes both. Release a build without `secrets.h` only to boards whose config holds their networks: one with none couldn't get online, so it would never commit the update and would go back to its old firmware after its trial boots.
+Signed images aren't encrypted, and anyone can download what the server serves. So while a build compiles `src/secrets.h`'s WiFi passphrases in (`EHYMNBOARD_BUILD_NETWORKS`, on by default), a real build makes only the sealed bridge bundle, not the plain `ehymnboard_ota_bundle.bin`; a build with it off makes both. Release a build without the networks only to boards whose config holds theirs: one with none couldn't get online, so it would never commit the update and would go back to its old firmware after its trial boots.
+
+The server serves one bundle to every board, and the two kinds don't mix: firmware that checks signatures refuses the bridge's sealed images, and firmware from before signing fails the plain ones' SHA-256 check and downloads them again every five minutes. So keep the bridge bundle on the server until the Hymn Boards page shows every board on it, then release the plain bundle.
 
 The release number orders builds by their commit's time, so a board flashed over USB with a build of a later commit than the server's release refuses that release (and says so in its log) until a later one comes out.
 

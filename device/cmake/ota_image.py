@@ -199,6 +199,8 @@ def main() -> None:
         if key.public_key() != ECC.import_key(args.public_key.read_text()):
             parser.error(f"{args.key} isn't the private half of {args.public_key}")
         release = int(args.release_file.read_text())
+        if release == 0:
+            parser.error("no release number: is this a git checkout?")
         version = args.version_file.read_text().strip()
         image = sign(args.binary.read_bytes(), key, SLOTS[args.slot], release, version)
         args.out.write_bytes(image)

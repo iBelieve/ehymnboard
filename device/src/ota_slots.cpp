@@ -221,13 +221,15 @@ bool write_update(const uint8_t *data, size_t offset, size_t length)
     return memcmp(boot::flash_at(slot + offset), data, length) == 0;
 }
 
-// Whether `signature` is the release key's of the `length` bytes at `data`
-static bool signed_by_release_key(const uint8_t *data, size_t length, const signed_image::Signature &signature)
+// Checks that `signature` is the release key's of the `length` bytes at
+// `data`: 0 if it is, MBEDTLS_ERR_ECP_VERIFY_FAILED if it isn't, or another
+// mbedTLS error if checking failed
+static int check_signature(const uint8_t *data, size_t length, const signed_image::Signature &signature)
 {
     std::array<unsigned char, SHA256_SIZE> digest{};
-    if (mbedtls_sha256(data, length, digest.data(), 0) != 0)
+    if (const int error = mbedtls_sha256(data, length, digest.data(), 0); error != 0)
     {
-        return false;
+        return error;
     }
     mbedtls_ecp_group group;
     mbedtls_ecp_point key;
@@ -237,38 +239,57 @@ static bool signed_by_release_key(const uint8_t *data, size_t length, const sign
     mbedtls_ecp_point_init(&key);
     mbedtls_mpi_init(&r);
     mbedtls_mpi_init(&s);
-    const bool valid = mbedtls_ecp_group_load(&group, MBEDTLS_ECP_DP_SECP256R1) == 0 &&
-                       mbedtls_ecp_point_read_binary(&group, &key, OTA_PUBLIC_KEY, sizeof(OTA_PUBLIC_KEY)) == 0 &&
-                       mbedtls_mpi_read_binary(&r, signature.data(), P256_NUMBER_SIZE) == 0 &&
-                       mbedtls_mpi_read_binary(&s, signature.data() + P256_NUMBER_SIZE, P256_NUMBER_SIZE) == 0 &&
-                       mbedtls_ecdsa_verify(&group, digest.data(), digest.size(), &key, &r, &s) == 0;
+    int error = mbedtls_ecp_group_load(&group, MBEDTLS_ECP_DP_SECP256R1);
+    if (error == 0)
+    {
+        error = mbedtls_ecp_point_read_binary(&group, &key, OTA_PUBLIC_KEY, sizeof(OTA_PUBLIC_KEY));
+    }
+    if (error == 0)
+    {
+        error = mbedtls_mpi_read_binary(&r, signature.data(), P256_NUMBER_SIZE);
+    }
+    if (error == 0)
+    {
+        error = mbedtls_mpi_read_binary(&s, signature.data() + P256_NUMBER_SIZE, P256_NUMBER_SIZE);
+    }
+    if (error == 0)
+    {
+        error = mbedtls_ecdsa_verify(&group, digest.data(), digest.size(), &key, &r, &s);
+    }
     mbedtls_mpi_free(&s);
     mbedtls_mpi_free(&r);
     mbedtls_ecp_point_free(&key);
     mbedtls_ecp_group_free(&group);
-    return valid;
+    return error;
 }
 
-std::string check_update(size_t size, const std::string &version)
+UpdateCheck check_update(size_t size, const std::string &version)
 {
     if (size < signed_image::TRAILER_BYTES || size % boot::PAGE_SIZE != 0 || size > erased_to)
     {
-        return "it isn't whole pages with a trailer";
+        return {"it isn't whole pages with a trailer", {}};
     }
     const uint8_t *image = boot::flash_at(boot::SLOT_OFFSETS[update_slot()]);
     const auto trailer = signed_image::decode(image + size - signed_image::TRAILER_BYTES);
     if (!trailer)
     {
-        return "it isn't signed";
+        return {"it isn't signed", {}};
     }
-    if (auto why = signed_image::check(*trailer, size, {update_slot(), version, FIRMWARE_RELEASE}); !why.empty())
+    if (const auto why = signed_image::check(*trailer, size, {update_slot(), version, FIRMWARE_RELEASE}); !why.empty())
     {
-        return why;
+        return {why, {}};
     }
     long_watchdog_update();
-    if (!signed_by_release_key(image, size - signed_image::SIGNED_FROM_END, trailer->signature))
+    const int error = check_signature(image, size - signed_image::SIGNED_FROM_END, trailer->signature);
+    if (error == MBEDTLS_ERR_ECP_VERIFY_FAILED)
     {
-        return "its signature isn't the release key's";
+        return {"its signature isn't the release key's", {}};
+    }
+    if (error != 0)
+    {
+        std::array<char, 32> failure{};
+        (void)snprintf(failure.data(), failure.size(), "mbedTLS error -0x%04x", static_cast<unsigned>(-error));
+        return {{}, failure.data()};
     }
     return {};
 }

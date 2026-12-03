@@ -84,11 +84,18 @@ bool forget_rejection(const std::string &version);
 void begin_update();
 // Writes `length` bytes (whole 256-byte pages) at `offset` in the update slot
 bool write_update(const uint8_t *data, size_t offset, size_t length);
-// Why the first `size` bytes written can't be installed as `version`, or
-// empty if they can: a signed image (signed_image.h) for the update slot, of
-// that version, no older a release than this firmware, signed with the
-// release key
-std::string check_update(size_t size, const std::string &version);
+struct UpdateCheck
+{
+    // Why the image can't be installed, or empty if it can
+    std::string refusal;
+    // Why the check itself failed (mbedTLS ran out of memory), so it's worth
+    // checking again later, or empty
+    std::string failure;
+};
+// Whether the first `size` bytes written can be installed as `version`: a
+// signed image (signed_image.h) for the update slot, of that version, no
+// older a release than this firmware, signed with the release key
+UpdateCheck check_update(size_t size, const std::string &version);
 // Whether the written image was linked to run from the slot it's in
 bool update_runs_in_its_slot();
 // Tells the bootloader to try the update, `version`, on the next boot, and

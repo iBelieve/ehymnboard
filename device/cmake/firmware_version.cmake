@@ -38,7 +38,10 @@ execute_process(
     ERROR_QUIET
     RESULT_VARIABLE GIT_RESULT
 )
+# 0 outside a git checkout: such a build takes any release, and signing
+# refuses to make images of it
 if(NOT GIT_RESULT EQUAL 0 OR NOT FIRMWARE_RELEASE MATCHES "^[0-9]+$")
+    message(WARNING "No release number: not a git checkout?")
     set(FIRMWARE_RELEASE 0)
 endif()
 
