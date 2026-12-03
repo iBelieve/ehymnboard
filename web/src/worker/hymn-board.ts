@@ -388,6 +388,23 @@ export class HymnBoard extends DurableObject<Env> {
     return secret;
   }
 
+  /**
+   * Forgets a board: its record and what the server knows of it, so it's
+   * refused from now on (unless it's one of EXTRA_DEVICE_IDS) and leaves the
+   * Hymn Boards page. Closes its socket. Whether it had a record.
+   */
+  deleteBoard(id: string): boolean {
+    if (!this.sql.exec("SELECT 1 FROM boards WHERE id = ?", id).toArray()[0]) {
+      return false;
+    }
+    // While its check is still known, for the ping
+    this.closeSocketsOf(id, "board removed");
+    console.log(`Board removed: ${this.nameOf(id)} (${id})`);
+    this.sql.exec("DELETE FROM boards WHERE id = ?", id);
+    this.sql.exec("DELETE FROM devices WHERE id = ?", id);
+    return true;
+  }
+
   /** Changes a board's name or healthchecks.io URL. Whether it has a record. */
   updateBoard(id: string, changes: { name?: string; healthcheck_url?: string | null }): boolean {
     if (!this.sql.exec("SELECT 1 FROM boards WHERE id = ?", id).toArray()[0]) {

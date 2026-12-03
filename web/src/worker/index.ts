@@ -471,6 +471,14 @@ app.post("/api/boards/:id/reset-secret", requireAdmin, async (c) => {
   return c.json(await getState(c.env));
 });
 
+/** Removes a board: it's refused from now on, and leaves the Hymn Boards page. */
+app.delete("/api/boards/:id", requireAdmin, async (c) => {
+  if (!(await board(c.env).deleteBoard(c.req.param("id")))) {
+    return c.notFound();
+  }
+  return c.json(await getState(c.env));
+});
+
 /** A JSON body's field, if the body is an object. */
 function field(body: unknown, key: string): unknown {
   if (typeof body !== "object" || body === null) {

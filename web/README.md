@@ -69,10 +69,20 @@ A board's secret is 32 random bytes in its flash (see
 upgrade as `Authorization: Bearer <64 hex digits>`, over TLS. A board gets a
 secret in one of two ways:
 
-- Set up over USB: `POST /api/boards` with `{ "id", "name" }` (for the
-  admin's coming "Set up a board" page) makes or renames the record and
-  answers a new secret for the page to write to the board. The board's old
-  secret stops working at once, and its socket is closed.
+- Set up over USB, on the admin's "Set up a board" page (`#setup`, admins
+  only, linked from the Hymn Boards page). It talks to a board plugged into
+  the admin's computer over Web Serial (Chrome or Edge on a computer, Chrome
+  on Android), through the board's USB console
+  ([device/README.md](../device/README.md#board-config)): it reads the
+  board's id and config with `show`, makes or renames its record with
+  `POST /api/boards` (`{ "id", "name" }`, which answers a new secret),
+  writes the secret, adds and removes WiFi networks, changes its server if
+  asked, checks with `show` that the board saved it all, and restarts the
+  board. The board's old secret stops working at once, and its socket is
+  closed. The panels don't change: a restart redraws nothing. If a step
+  fails after the record is saved, set the board up again.
+  `src/client/boardConsole.ts` is the page's side of the console;
+  `e2e/tests/setup.spec.ts` runs the page against the real firmware.
 - Enrolling: an admin's "Let it enroll" on the Hymn Boards page (or "Reset
   secret" for a board that has one; both are
   `POST /api/boards/<id>/reset-secret`) forgets the board's secret and closes
@@ -90,7 +100,8 @@ secret is open (so it can't knock the board off), and once Flagship's
 `deviceId`. If Flagship can't answer, the board may connect. An admin can rename a board or change its
 healthchecks.io check, or remove it with `null`, with
 `PATCH /api/boards/<id>` (`{ "name", "healthcheck_url" }`), for example with
-`curl` and an API key. Flagship rules can match a board's name, so key them
+`curl` and an API key, and remove a board (a mistyped one, say) with
+`DELETE /api/boards/<id>`: it's refused from then on and leaves the page. Flagship rules can match a board's name, so key them
 on `deviceId` instead, or a rename takes the board out of them.
 
 ## Development

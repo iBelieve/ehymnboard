@@ -12,6 +12,8 @@
     "test/prettyDate.test.ts",
     "src/shared",
     "src/client/prettyDate.ts",
+    "src/client/boardConsole.ts",
+    "test/boardConsole.test.ts",
     "test/firmware.test.ts",
     "test/bundle.ts",
     "src/worker/firmware.ts"
