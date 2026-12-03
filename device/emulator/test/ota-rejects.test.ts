@@ -20,9 +20,10 @@
 // it runs and keeps working. (Apart from ota.test.ts so the test runner can
 // run the two files side by side.)
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { test } from "node:test";
 import type { Emulator } from "../src/emulator.ts";
-import { OtaBuild, sealImage } from "../src/ota-image.ts";
+import { OtaBuild, sealImage, signImage } from "../src/ota-image.ts";
 import type { HttpResponse } from "../src/virtual-net.ts";
 import { boot, count, FIRMWARE, waitForFirstImages } from "./helpers.ts";
 
@@ -56,25 +57,50 @@ function assertStillRunning(emu: Emulator) {
   assert.equal(count(emu, "Firmware version:"), 1);
 }
 
-test("rejects an image that doesn't match its SHA-256", () => {
-  const image = build.imageFor(NEXT, 1);
-  // Flipping a bit garbles one 16 byte AES block of the decrypted image.
-  image[image.length >> 1] ^= 0x01;
+const refusing = (why: string) => `OTA: refusing the image: ${why}`;
 
-  assertStillRunning(offer(image, "OTA: SHA-256 check failed, discarding image"));
+test("rejects an image changed after it was signed", () => {
+  for (const at of [0x100, 0x40000]) {
+    const image = build.imageFor(NEXT, 1);
+    image[at] ^= 0x01;
+    assertStillRunning(offer(image, refusing("its signature isn't the release key's")));
+  }
 });
 
-test("rejects an image encrypted with another key", () => {
-  const image = sealImage(build.binaries[1], Buffer.from("anotherkey".padEnd(32, "x")));
-
-  assertStillRunning(offer(image, "OTA: SHA-256 check failed, discarding image"));
+test("rejects an image signed with another key", () => {
+  const { privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const image = signImage(
+    build.binaryFor(NEXT, 1),
+    { slot: 1, release: build.release, version: NEXT },
+    privateKey,
+  );
+  assertStillRunning(offer(image, refusing("its signature isn't the release key's")));
 });
 
-test("rejects an image built for the other slot", () => {
-  // Slot A's image, which the board in slot A can't run from slot B
-  const image = build.imageFor(NEXT, 0);
+test("rejects an image from before signing (AES encrypted)", () => {
+  const image = sealImage(build.binaryFor(NEXT, 1), Buffer.from("CHANGEME"));
+  assertStillRunning(offer(image, refusing("it isn't signed")));
+});
 
+test("rejects an image signed for the other slot", () => {
+  assertStillRunning(offer(build.imageFor(NEXT, 0), refusing("it's for the other slot")));
+});
+
+test("rejects an image signed for its slot but built for the other", () => {
+  // Slot A's code, which the board in slot A can't run from slot B
+  const image = build.imageFor(NEXT, 0, { slot: 1 });
   assertStillRunning(offer(image, "OTA: image isn't built for slot B, discarding it"));
+});
+
+test("rejects an image of another version than the server offered", () => {
+  const other = build.nextVersion("ota3");
+  const image = build.imageFor(NEXT, 1, { version: other });
+  assertStillRunning(offer(image, refusing(`it's version ${other}, not ${NEXT}`)));
+});
+
+test("rejects an older release than its own", () => {
+  const image = build.imageFor(NEXT, 1, { release: build.release - 1 });
+  assertStillRunning(offer(image, refusing("it's an older release than this firmware")));
 });
 
 test("rejects an image that isn't whole flash pages", () => {

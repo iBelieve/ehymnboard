@@ -53,7 +53,7 @@ runs:
 
     - uses: astral-sh/setup-uv@v10.4.0
 
-    # pycryptodome, for encrypting the OTA image during the build
+    # pycryptodome, for signing and sealing the OTA images during the build
     - name: Install Python dependencies
       shell: bash
       working-directory: device
@@ -76,4 +76,4 @@ runs:
     - name: Check OTA image was built
       shell: bash
       working-directory: device
-      run: test -s build/ehymnboard_fota_image_encrypted.bin && test -s build/lib/pico_fota_bootloader/pico_fota_bootloader.uf2
+      run: test -s build/ehymnboard_ota_bundle.bin && test -s build/ehymnboard_ota_bridge_bundle.bin && test -s build/lib/pico_fota_bootloader/pico_fota_bootloader.uf2

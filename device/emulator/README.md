@@ -25,8 +25,7 @@ EMULATOR_VERBOSE=1 pnpm test                # print serial output and events
 
 `$FIRMWARE_UF2` must sit in its build directory: the A/B bootloader's UF2
 (`ehymnboard_bootloader.uf2`), `firmware_version.txt`, both slots' OTA images
-(`ehymnboard_fota_image_encrypted.bin` and
-`ehymnboard_b_fota_image_encrypted.bin`) and, for `migration.test.ts`,
+(`ehymnboard_ota_image.bin` and `ehymnboard_b_ota_image.bin`) and, for `migration.test.ts`,
 pico_fota_bootloader's UF2 (`lib/pico_fota_bootloader/`) are read from beside
 it.
 
@@ -58,7 +57,7 @@ faster than real time.
 | `recovery.test.ts`      | WiFi lost for good, the 3 minute reboot without a socket, rejoin with ETags kept in flash                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `backend.test.ts`       | Requests and the WebSocket forwarded to a real server: its answers shown, 304s, Host kept, framing passed through as sent, a refused connection                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `ota.test.ts`           | OTA updates through the A/B bootloader: installed into the other slot, committed once live, kept through a power cut, the next one back into slot A; rolled back after the trial boots, tried once more if it never reached the server, then skipped; tried again after a rollback when its trial fell in an outage, or when the old firmware can't get online either; rolled back at once when it can't make requests; a power cut during a trial boot; pushed over the socket; a failed check retried within 5 minutes; hourly checks; power cut mid-download |
-| `ota-rejects.test.ts`   | OTA images refused or given up on (bad hash, wrong key, built for the other slot, bad size, cut off, stalled, replaced) leave the board on its firmware, working                                                                                                                                                                                                                                                                                                                                                                                                |
+| `ota-rejects.test.ts`   | OTA images refused or given up on (changed after signing, another key, unsigned, for or built for the other slot, another version, an older release, bad size, cut off, stalled, replaced) leave the board on its firmware, working                                                                                                                                                                                                                                                                                                                             |
 | `power-cuts.test.ts`    | A power cut during each boot record write of an update (the installer's, the bootloader's trial boot, the commit) leaves the board working, and on the update; a power cut while a rollback is noted neither redraws the panels nor rejects the next update                                                                                                                                                                                                                                                                                                     |
 | `migration.test.ts`     | A board moves from pico_fota_bootloader to the A/B bootloader over the air once the new firmware is healthy, or is rolled back by pico_fota_bootloader if it isn't; a power cut during each of the move's flash writes (only those to flash's first sector stop the board)                                                                                                                                                                                                                                                                                      |
 
@@ -94,10 +93,11 @@ node src/run.ts ../build/ehymnboard.uf2 --seconds 60   # simulated seconds
 - `server.firmware = { version, images: [a, b] }` offers an OTA update, as the
   real server does after an upload, serving each slot's image for `?slot=`
   (`server.setFirmware()` also pushes it). `OtaBuild` (`src/ota-image.ts`)
-  decrypts the build's images for both slots with the key from
-  `device/secrets.cmake` (or `$PFB_AES_KEY`, or the example key) and makes
-  images of the same build under another version:
-  `imagesFor(nextVersion("ota2"))`, or `bundleFor()` for an upload.
+  takes the binaries out of the build's signed images for both slots and
+  signs them again with the test key (`device/certs/test/`) under another
+  version: `imagesFor(nextVersion("ota2"))`, or `bundleFor()` for an upload;
+  `imageFor()` takes other trailer fields too, and `sealImage()` makes an
+  image in the old AES format.
 - `board.cutPowerDuring(n, filter)` cuts the power part way through the nth
   flash erase or program `filter` picks, and powers the board back on.
 - `backend: "http://host:port"` (an option) sends the board's requests to a

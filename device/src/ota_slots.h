@@ -80,15 +80,15 @@ void abandon_update();
 // forgets that it's rejected. Whether it was.
 bool forget_rejection(const std::string &version);
 
-// Erases the update slot ahead of the writes as they come, and sets up
-// decryption. Returns false on failure.
-bool begin_update();
-// Decrypts `length` bytes (whole 256-byte pages) in place and writes them
-// at `offset` in the update slot
-bool write_update(uint8_t *encrypted, size_t offset, size_t length);
-// Whether the first `size` bytes written are an image whose SHA-256 trailer
-// matches
-bool verify_update(size_t size);
+// Starts an update: the update slot is erased ahead of the writes as they come
+void begin_update();
+// Writes `length` bytes (whole 256-byte pages) at `offset` in the update slot
+bool write_update(const uint8_t *data, size_t offset, size_t length);
+// Why the first `size` bytes written can't be installed as `version`, or
+// empty if they can: a signed image (signed_image.h) for the update slot, of
+// that version, no older a release than this firmware, signed with the
+// release key
+std::string check_update(size_t size, const std::string &version);
 // Whether the written image was linked to run from the slot it's in
 bool update_runs_in_its_slot();
 // Tells the bootloader to try the update, `version`, on the next boot, and

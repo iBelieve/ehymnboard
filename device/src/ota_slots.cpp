@@ -25,22 +25,19 @@
 
 #include "boot_flash.h"
 #include "bootloader_install.h"
+#include "firmware_version.h"
 #include "flash_write.h"
 #include "hardware/flash.h"
 #include "hardware/watchdog.h"
 #include "long_watchdog.h"
-#include "mbedtls/aes.h"
+#include "mbedtls/ecdsa.h"
 #include "mbedtls/sha256.h"
+#include "ota_public_key.h"
+#include "signed_image.h"
 #include "update_notes.h"
 
-#ifndef EHYMNBOARD_OTA_AES_KEY
-#error "Set EHYMNBOARD_OTA_AES_KEY (CMakeLists.txt does)"
-#endif
-
-// The image's trailer: 256 bytes ending in the SHA-256 of what comes before
-static constexpr size_t TRAILER_SIZE = 256;
 static constexpr size_t SHA256_SIZE = 32;
-static constexpr size_t AES_BLOCK_SIZE = 16;
+static constexpr size_t P256_NUMBER_SIZE = 32;
 
 // From the linker script: where this firmware's image starts and ends
 // NOLINTBEGIN(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp): the linker script's names
@@ -48,7 +45,6 @@ extern "C" char __flash_binary_start[];
 extern "C" char __flash_binary_end[];
 // NOLINTEND(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp)
 
-static mbedtls_aes_context aes;
 // The update slot is erased up to here (an offset in the slot)
 static size_t erased_to = 0;
 
@@ -193,27 +189,16 @@ bool forget_rejection(const std::string &version)
     return change_record([&version](const auto &newest) { return update_notes::rejection_forgotten(newest, version); });
 }
 
-bool begin_update()
+void begin_update()
 {
     erased_to = 0;
-    mbedtls_aes_free(&aes);
-    mbedtls_aes_init(&aes);
-    return mbedtls_aes_setkey_dec(&aes, reinterpret_cast<const unsigned char *>(EHYMNBOARD_OTA_AES_KEY),
-                                  strlen(EHYMNBOARD_OTA_AES_KEY) * 8) == 0;
 }
 
-bool write_update(uint8_t *encrypted, size_t offset, size_t length)
+bool write_update(const uint8_t *data, size_t offset, size_t length)
 {
     if (offset % boot::PAGE_SIZE != 0 || length % boot::PAGE_SIZE != 0 || offset + length > slot_capacity())
     {
         return false;
-    }
-    for (size_t at = 0; at < length; at += AES_BLOCK_SIZE)
-    {
-        if (mbedtls_aes_crypt_ecb(&aes, MBEDTLS_AES_DECRYPT, encrypted + at, encrypted + at) != 0)
-        {
-            return false;
-        }
     }
 
     const uint32_t slot = boot::SLOT_OFFSETS[update_slot()];
@@ -226,30 +211,66 @@ bool write_update(uint8_t *encrypted, size_t offset, size_t length)
         {
             flash_range_erase(slot + erase_from, erase_to - erase_from);
         }
-        flash_range_program(slot + offset, encrypted, length);
+        flash_range_program(slot + offset, data, length);
     });
     if (!written)
     {
         return false;
     }
     erased_to = erase_to;
-    return memcmp(boot::flash_at(slot + offset), encrypted, length) == 0;
+    return memcmp(boot::flash_at(slot + offset), data, length) == 0;
 }
 
-bool verify_update(size_t size)
+// Whether `signature` is the release key's of the `length` bytes at `data`
+static bool signed_by_release_key(const uint8_t *data, size_t length, const signed_image::Signature &signature)
 {
-    if (size < TRAILER_SIZE || size % boot::PAGE_SIZE != 0 || size > erased_to)
+    std::array<unsigned char, SHA256_SIZE> digest{};
+    if (mbedtls_sha256(data, length, digest.data(), 0) != 0)
     {
         return false;
+    }
+    mbedtls_ecp_group group;
+    mbedtls_ecp_point key;
+    mbedtls_mpi r;
+    mbedtls_mpi s;
+    mbedtls_ecp_group_init(&group);
+    mbedtls_ecp_point_init(&key);
+    mbedtls_mpi_init(&r);
+    mbedtls_mpi_init(&s);
+    const bool valid = mbedtls_ecp_group_load(&group, MBEDTLS_ECP_DP_SECP256R1) == 0 &&
+                       mbedtls_ecp_point_read_binary(&group, &key, OTA_PUBLIC_KEY, sizeof(OTA_PUBLIC_KEY)) == 0 &&
+                       mbedtls_mpi_read_binary(&r, signature.data(), P256_NUMBER_SIZE) == 0 &&
+                       mbedtls_mpi_read_binary(&s, signature.data() + P256_NUMBER_SIZE, P256_NUMBER_SIZE) == 0 &&
+                       mbedtls_ecdsa_verify(&group, digest.data(), digest.size(), &key, &r, &s) == 0;
+    mbedtls_mpi_free(&s);
+    mbedtls_mpi_free(&r);
+    mbedtls_ecp_point_free(&key);
+    mbedtls_ecp_group_free(&group);
+    return valid;
+}
+
+std::string check_update(size_t size, const std::string &version)
+{
+    if (size < signed_image::TRAILER_BYTES || size % boot::PAGE_SIZE != 0 || size > erased_to)
+    {
+        return "it isn't whole pages with a trailer";
+    }
+    const uint8_t *image = boot::flash_at(boot::SLOT_OFFSETS[update_slot()]);
+    const auto trailer = signed_image::decode(image + size - signed_image::TRAILER_BYTES);
+    if (!trailer)
+    {
+        return "it isn't signed";
+    }
+    if (auto why = signed_image::check(*trailer, size, {update_slot(), version, FIRMWARE_RELEASE}); !why.empty())
+    {
+        return why;
     }
     long_watchdog_update();
-    const uint8_t *image = boot::flash_at(boot::SLOT_OFFSETS[update_slot()]);
-    std::array<unsigned char, SHA256_SIZE> digest{};
-    if (mbedtls_sha256(image, size - TRAILER_SIZE, digest.data(), 0) != 0)
+    if (!signed_by_release_key(image, size - signed_image::SIGNED_FROM_END, trailer->signature))
     {
-        return false;
+        return "its signature isn't the release key's";
     }
-    return memcmp(digest.data(), image + size - SHA256_SIZE, SHA256_SIZE) == 0;
+    return {};
 }
 
 bool update_runs_in_its_slot()
@@ -260,7 +281,6 @@ bool update_runs_in_its_slot()
 
 void install_update(size_t size, const std::string &version)
 {
-    mbedtls_aes_free(&aes);
     const uint8_t slot = update_slot();
     const auto records = boot::read_records();
     const boot::Image image = {static_cast<uint32_t>(size), boot::slot_crc(slot, static_cast<uint32_t>(size))};

@@ -30,13 +30,26 @@ Each command gets one line back, `#ok` or `#err` and why, in among the board's l
 
 The sector holds four 1 KB records, written in turn into erased slots, each numbered and with its own CRC, and the newest whole one wins: a power cut while one is written leaves the one before. The sector is erased only when no erased slot is left after the newest record, so about every fourth save; a cut during that erase can leave no whole record, and the board then falls back to the build's settings. An edit that changes nothing isn't written. Later firmware may add fields to the record, but must keep these where they are, so a board rolled back to this firmware keeps its settings.
 
-### OTA Key
+### Signing
 
-Copy `secrets.example.cmake` to `secrets.cmake` and set `PFB_AES_KEY` to a random key (the file has a command to generate one). OTA images are encrypted with it, so keep it safe and don't change it: a board can only install images built with the same key as the firmware it's running.
+A board installs only OTA images signed with the release key, an ECDSA P-256 key pair. Its public half is `certs/ota-signing.pub.pem`, built into the firmware; a build without that file fails. The private half signs releases and stays with whoever releases. Make the pair once, with OpenSSL:
+
+```sh
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ota-signing.key
+openssl pkey -in ota-signing.key -pubout -out certs/ota-signing.pub.pem
+```
+
+Copy `secrets.example.cmake` to `secrets.cmake` and set `EHYMNBOARD_OTA_SIGNING_KEY` to the private key's path; without it a build makes the UF2s but no OTA images. Keep the private key out of the repository, and don't lose it: boards take updates signed with no other key, so a new pair means a USB visit to every board.
+
+Each image ends in a 256-byte trailer (`src/signed_image.h`) naming the slot it was linked for, its version and its release number (the commit's timestamp), signed over the whole image. A board refuses an image that isn't signed with the release key, is for the other slot, isn't the version the server offered, or is an older release than the firmware it's running, so the server can't roll it back.
+
+Boards from before signing (a0e76ad) install only images AES-encrypted with the key they were built with, `PFB_AES_KEY` in `secrets.cmake`. So the build also seals its signed images with that key into a bridge bundle, `ehymnboard_ota_bridge_bundle.bin`, which moves those boards to firmware that checks signatures. Keep `PFB_AES_KEY` as the boards in the field were built with.
+
+Signed images aren't encrypted, and anyone can download what the server serves. While `src/secrets.h` compiles WiFi passphrases in, a real build makes only the sealed bridge bundle, not the plain `ehymnboard_ota_bundle.bin`.
 
 ### Compiling
 
-Clone with submodules (or run `git submodule update --init`), then install the Python dependencies (the build uses `pycryptodome` to encrypt the OTA image):
+Clone with submodules (or run `git submodule update --init`), then install the Python dependencies (the build uses `pycryptodome` to sign the OTA images):
 
 ```sh
 uv sync
@@ -195,8 +208,10 @@ malloc or free runs.
 
 #### Releasing an update
 
-Build, then upload the OTA bundle (both slots' encrypted images,
-`ehymnboard_ota_bundle.bin`) and its version, with an admin's API key (from
+Build with the signing key (see [Signing](#signing)), then upload the OTA
+bundle (both slots' signed images, `ehymnboard_ota_bundle.bin`, or the bridge
+bundle, `ehymnboard_ota_bridge_bundle.bin`, while boards from before signing
+are in the field) and its version, with an admin's API key (from
 your Profile page in the admin, as an admin):
 
 ```sh
@@ -210,9 +225,9 @@ Every board running a different version installs it, including boards with a new
 
 Notes:
 
-- The image is AES encrypted: it contains the WiFi passphrases, and anyone can download it (`/firmware/image` takes no login). The SHA-256 is inside the encrypted image, so a corrupted or tampered image fails the check.
+- The image is signed (see [Signing](#signing)), so a corrupted, tampered or downgraded image fails the board's check. It isn't encrypted, and anyone can download it (`/firmware/image` takes no login).
 - Don't change the flash layout (`boot_control.h` and the `EHB_*` variables in `CMakeLists.txt`) or the stub without a plan for moving every board over the air, as for pico_fota_bootloader.
-- The emulator runs the whole flow on an emulated board, bootloader included (see [emulator/README.md](emulator/README.md)): `ota.test.ts` (install, commit, trial boots, rollback, the one retry, retry after an outage), `ota-rejects.test.ts` (bad, wrong-slot, cut off or stalled images), `power-cuts.test.ts` (a power cut during each boot record write, and while a rollback is noted) and `migration.test.ts` (moving off pico_fota_bootloader, with a power cut during each of its flash writes). The host tests check the bootloader's decisions (`test/test_boot_control.cpp`) and the firmware's update notes (`test/test_update_notes.cpp`) through random updates with power cuts anywhere.
+- The emulator runs the whole flow on an emulated board, bootloader included (see [emulator/README.md](emulator/README.md)): `ota.test.ts` (install, commit, trial boots, rollback, the one retry, retry after an outage), `ota-rejects.test.ts` (unsigned, badly signed, wrong-slot, wrong-version, older, cut off or stalled images), `power-cuts.test.ts` (a power cut during each boot record write, and while a rollback is noted) and `migration.test.ts` (moving off pico_fota_bootloader, with a power cut during each of its flash writes). The host tests check the bootloader's decisions (`test/test_boot_control.cpp`) and the firmware's update notes (`test/test_update_notes.cpp`) through random updates with power cuts anywhere.
 
 ### TLS
 
@@ -247,8 +262,9 @@ decrypt any of it.
 The [emulator](emulator/README.md) ends TLS at its virtual router with
 certificates from a test CA (`certs/test/`, made by `make-test-certs.sh`).
 Firmware trusts that CA only when built with `-DEHYMNBOARD_TEST_ROOT_CA=ON`,
-which CI uses. The build refuses it unless `PFB_AES_KEY` is the example key, so
-real boards refuse a test build's OTA images; but don't flash one over USB
+which CI uses. A test build signs its OTA images with the test key in
+`certs/test/` and seals its bridge images with the example `PFB_AES_KEY` (it
+refuses any other), so real boards refuse them; but don't flash one over USB
 either (CI's `ehymnboard.uf2` artifacts are test builds): a certificate for
 the server's name under the test CA, and its private key, are in the
 repository. A test build says so on its serial output at boot.

@@ -39,11 +39,17 @@ pico_sdk_init()
 # other slot if it doesn't commit. See src/boot_control.h for the flash
 # layout and README.md ("OTA updates").
 #
-# The OTA image is AES encrypted (it contains the WiFi passphrases from
-# secrets.h, and anyone can download it from the server's /firmware/image), so
-# builds need a key. Put it in secrets.cmake (see secrets.example.cmake) or
-# pass -DPFB_AES_KEY=... (the name is from pico_fota_bootloader, whose boards
-# check images with the same key).
+# OTA images are signed (cmake/ota_image.py `sign`, src/signed_image.h): a
+# board installs only those signed with the release key, whose public half
+# (certs/ota-signing.pub.pem) it's built with. A build signs its own images if
+# it has the private key: EHYMNBOARD_OTA_SIGNING_KEY, a PEM file's path, in
+# secrets.cmake or -D. Test builds (EHYMNBOARD_TEST_ROOT_CA) use the test key
+# in certs/test instead, so no real board takes their images.
+#
+# Boards from before signing take only AES-encrypted images, with the key
+# they were built with (PFB_AES_KEY, in secrets.cmake; the name is from
+# pico_fota_bootloader): for them the build also seals the signed images into
+# a bridge bundle, ehymnboard_ota_bridge_bundle.bin.
 include(${CMAKE_CURRENT_LIST_DIR}/secrets.cmake OPTIONAL)
 if (NOT PFB_AES_KEY)
     message(FATAL_ERROR "PFB_AES_KEY is not set: copy secrets.example.cmake to secrets.cmake and set a key")
@@ -58,6 +64,20 @@ string(LENGTH ${PFB_AES_KEY} aes_key_length)
 math(EXPR aes_key_padding "32 - ${aes_key_length}")
 string(REPEAT "x" ${aes_key_padding} aes_key_xs)
 set(EHYMNBOARD_OTA_AES_KEY "${PFB_AES_KEY}${aes_key_xs}")
+
+if (EHYMNBOARD_TEST_ROOT_CA)
+    set(OTA_PUBLIC_KEY ${CMAKE_CURRENT_LIST_DIR}/certs/test/ota-signing.pub.pem)
+    set(EHYMNBOARD_OTA_SIGNING_KEY ${CMAKE_CURRENT_LIST_DIR}/certs/test/ota-signing.key)
+else()
+    set(OTA_PUBLIC_KEY ${CMAKE_CURRENT_LIST_DIR}/certs/ota-signing.pub.pem)
+    if (NOT EXISTS ${OTA_PUBLIC_KEY})
+        message(FATAL_ERROR "No ${OTA_PUBLIC_KEY}: the release key's public half, which boards check "
+            "updates with (see README.md, \"Signing\")")
+    endif()
+    if (NOT EHYMNBOARD_OTA_SIGNING_KEY)
+        message(WARNING "No EHYMNBOARD_OTA_SIGNING_KEY: the build makes no OTA images, only the UF2s")
+    endif()
+endif()
 
 # The image scripts' encryption needs pycryptodome, a uv dev dependency: use
 # the uv environment (`uv sync`) when there is one
@@ -151,8 +171,9 @@ set(EHYMNBOARD_SERVER_HOST "hymnboard.sonrise.io" CACHE STRING
 # For the emulator's tests: also trust certs/test/root.pem, under which this
 # repository has a certificate for the server's name together with its private
 # key (certs/test/server.key). A build that trusts it must never reach
-# a real board, so it needs the example OTA key, whose images real boards
-# refuse. CI builds this way.
+# a real board, so it trusts only the test OTA signing key, and seals its
+# bridge images with the example AES key: real boards refuse both. CI builds
+# this way.
 option(EHYMNBOARD_TEST_ROOT_CA "Also trust the emulator's test root CA (tests only)" OFF)
 set(TLS_ROOT_FILES ${CMAKE_CURRENT_LIST_DIR}/certs/roots.pem)
 if (EHYMNBOARD_TEST_ROOT_CA)
@@ -198,13 +219,25 @@ add_custom_target(ehymnboard_firmware_version
         -DSOURCE_DIR=${CMAKE_CURRENT_LIST_DIR}
         -DOUTPUT_HEADER=${CMAKE_CURRENT_BINARY_DIR}/generated/firmware_version.h
         -DOUTPUT_TEXT=${CMAKE_CURRENT_BINARY_DIR}/firmware_version.txt
+        -DOUTPUT_RELEASE=${CMAKE_CURRENT_BINARY_DIR}/firmware_release.txt
         -P ${CMAKE_CURRENT_LIST_DIR}/cmake/firmware_version.cmake
     BYPRODUCTS
         ${CMAKE_CURRENT_BINARY_DIR}/generated/firmware_version.h
         ${CMAKE_CURRENT_BINARY_DIR}/firmware_version.txt
+        ${CMAKE_CURRENT_BINARY_DIR}/firmware_release.txt
     COMMENT "Generating firmware version"
 )
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/generated)
+
+# The public key the firmware checks OTA images with
+set(OTA_PUBLIC_KEY_HEADER ${CMAKE_CURRENT_BINARY_DIR}/generated/ota_public_key.h)
+add_custom_command(
+    OUTPUT ${OTA_PUBLIC_KEY_HEADER}
+    COMMAND ${Python_EXECUTABLE} -I ${OTA_IMAGE_SCRIPT} public-key ${OTA_PUBLIC_KEY} ${OTA_PUBLIC_KEY_HEADER}
+    DEPENDS ${OTA_IMAGE_SCRIPT} ${OTA_PUBLIC_KEY}
+    COMMENT "Embedding the OTA public key"
+)
+add_custom_target(ehymnboard_ota_public_key DEPENDS ${OTA_PUBLIC_KEY_HEADER})
 
 # What every firmware build has: USB stdio, the warnings, the generated
 # headers, TLS and the libraries the shared sources use
@@ -229,16 +262,24 @@ function(ehymnboard_firmware_common target)
     )
 endfunction()
 
-# The OTA image of a build: its binary with a 256-byte trailer ending in the
-# binary's SHA-256, AES encrypted (cmake/ota_image.py)
-function(ehymnboard_ota_image target)
-    set(plain ${CMAKE_CURRENT_BINARY_DIR}/${target}_fota_image.bin)
-    set(sealed ${CMAKE_CURRENT_BINARY_DIR}/${target}_fota_image_encrypted.bin)
+# The OTA images of a build, for `slot` (a or b): its binary signed
+# (${target}_ota_image.bin), and that sealed for boards from before signing
+# (${target}_ota_bridge_image.bin). Only with a signing key.
+function(ehymnboard_ota_image target slot)
+    if (NOT EHYMNBOARD_OTA_SIGNING_KEY)
+        return()
+    endif()
+    set(plain ${CMAKE_CURRENT_BINARY_DIR}/${target}.bin)
+    set(signed ${CMAKE_CURRENT_BINARY_DIR}/${target}_ota_image.bin)
+    set(bridge ${CMAKE_CURRENT_BINARY_DIR}/${target}_ota_bridge_image.bin)
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${target}> ${plain}
-        COMMAND ${Python_EXECUTABLE} -I ${OTA_IMAGE_SCRIPT} seal --key ${EHYMNBOARD_OTA_AES_KEY} ${plain} ${sealed}
-        BYPRODUCTS ${plain} ${sealed}
-        COMMENT "Making ${target}'s OTA image")
+        COMMAND ${Python_EXECUTABLE} -I ${OTA_IMAGE_SCRIPT} sign --key ${EHYMNBOARD_OTA_SIGNING_KEY} --slot ${slot}
+            --release-file ${CMAKE_CURRENT_BINARY_DIR}/firmware_release.txt
+            --version-file ${CMAKE_CURRENT_BINARY_DIR}/firmware_version.txt ${plain} ${signed}
+        COMMAND ${Python_EXECUTABLE} -I ${OTA_IMAGE_SCRIPT} seal --key ${EHYMNBOARD_OTA_AES_KEY} ${signed} ${bridge}
+        BYPRODUCTS ${signed} ${bridge}
+        COMMENT "Making ${target}'s OTA images")
 endfunction()
 
 set(FIRMWARE_SOURCES
@@ -264,6 +305,7 @@ set(FIRMWARE_SOURCES
         src/request_path.cpp
         src/saved_state.cpp
         src/shown_images.cpp
+        src/signed_image.cpp
         src/state.cpp
         src/tls.cpp
         src/update_notes.cpp
@@ -296,23 +338,41 @@ foreach(slot a b)
     pico_set_program_name(${target} "ehymnboard")
     ehymnboard_firmware_common(${target})
     add_dependencies(${target} ehymnboard_boot_stub ehymnboard_bootloader)
-    target_compile_definitions(${target} PRIVATE EHYMNBOARD_OTA_AES_KEY="${EHYMNBOARD_OTA_AES_KEY}")
+    add_dependencies(${target} ehymnboard_ota_public_key)
     target_link_libraries(${target} hardware_spi hardware_flash hardware_watchdog)
     ehymnboard_link_at(${target} ${origin} ${EHB_SLOT_LENGTH})
-    ehymnboard_ota_image(${target})
+    ehymnboard_ota_image(${target} ${slot})
 endforeach()
 pico_add_extra_outputs(ehymnboard)
 
-# The file to upload to the server: both slots' OTA images, from which the
-# server gives each board the one for the slot it installs into
-set(OTA_BUNDLE ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_ota_bundle.bin)
-add_custom_command(OUTPUT ${OTA_BUNDLE}
-    COMMAND ${Python_EXECUTABLE} -I ${OTA_IMAGE_SCRIPT} bundle
-        ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_fota_image_encrypted.bin
-        ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_b_fota_image_encrypted.bin ${OTA_BUNDLE}
-    DEPENDS ehymnboard ehymnboard_b ${OTA_IMAGE_SCRIPT}
-    COMMENT "Bundling the OTA images")
-add_custom_target(ehymnboard_ota_bundle ALL DEPENDS ${OTA_BUNDLE})
+# The files to upload to the server: both slots' OTA images, from which the
+# server gives each board the one for the slot it installs into. The bridge
+# bundle, for boards from before signing, is uploaded once, to move them to
+# firmware that checks signatures.
+#
+# Signed images aren't encrypted, and anyone can download what the server
+# serves, so a real build with WiFi passphrases compiled in (src/secrets.h)
+# makes only the bridge bundle, whose images are sealed.
+set(OTA_BUNDLE_KINDS ota_bridge)
+if (EHYMNBOARD_TEST_ROOT_CA OR NOT EXISTS ${CMAKE_CURRENT_LIST_DIR}/src/secrets.h)
+    list(APPEND OTA_BUNDLE_KINDS ota)
+elseif (EHYMNBOARD_OTA_SIGNING_KEY)
+    message(WARNING "src/secrets.h's WiFi passphrases are compiled in, so the build makes only the "
+        "sealed bridge bundle, not ehymnboard_ota_bundle.bin: signed images aren't encrypted")
+endif()
+if (EHYMNBOARD_OTA_SIGNING_KEY)
+    foreach(kind ${OTA_BUNDLE_KINDS})
+        set(out ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_${kind}_bundle.bin)
+        add_custom_command(OUTPUT ${out}
+            COMMAND ${Python_EXECUTABLE} -I ${OTA_IMAGE_SCRIPT} bundle
+                ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_${kind}_image.bin
+                ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_b_${kind}_image.bin ${out}
+            DEPENDS ehymnboard ehymnboard_b ${OTA_IMAGE_SCRIPT}
+            COMMENT "Bundling the ${kind} images")
+        list(APPEND OTA_BUNDLES ${out})
+    endforeach()
+    add_custom_target(ehymnboard_ota_bundle ALL DEPENDS ${OTA_BUNDLES})
+endif()
 
 # The WebSocket client as the Autobahn test suite's echo client, for the
 # emulator to run against the suite's fuzzingserver (see

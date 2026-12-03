@@ -608,11 +608,7 @@ static bool ota_check_for_update()
 
     printf("OTA: updating from %s to %s\n", FIRMWARE_VERSION, version.c_str());
 
-    if (!begin_update())
-    {
-        printf("OTA: couldn't set up decryption\n");
-        return false;
-    }
+    begin_update();
 
     const auto size = download_image(version);
     if (size == 0)
@@ -629,9 +625,9 @@ static bool ota_check_for_update()
 
     long_watchdog_update();
 
-    if (!verify_update(size))
+    if (const auto why = check_update(size, version); !why.empty())
     {
-        printf("OTA: SHA-256 check failed, discarding image\n");
+        printf("OTA: refusing the image: %s\n", why.c_str());
         return false;
     }
 
