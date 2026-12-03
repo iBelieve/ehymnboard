@@ -63,6 +63,18 @@ export class FakeGitHub {
       res.end(JSON.stringify(this.releases.map((release) => this.#listed(release))));
       return;
     }
+    const tagged = url.pathname.startsWith(`/repos/${REPO}/releases/tags/`)
+      ? this.releases.find(
+          (r) =>
+            decodeURIComponent(url.pathname.slice(`/repos/${REPO}/releases/tags/`.length)) ===
+            r.tag,
+        )
+      : undefined;
+    if (tagged) {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(this.#listed(tagged)));
+      return;
+    }
     const [, tag, name] = /^\/download\/(.+)\/([^/]+)$/.exec(url.pathname) ?? [];
     const data = this.releases.find((r) => r.tag === tag)?.assets[name ?? ""];
     if (data === undefined) {

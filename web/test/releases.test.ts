@@ -3,14 +3,16 @@
 // firmware once its images check out against the release key. GitHub is a
 // stand-in (fetch, stubbed), serving releases signed with the test key,
 // whose public half is the tests' OTA_PUBLIC_KEY.
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { BoardState, Release } from "../src/shared/api";
+import { fetchRelease } from "../src/worker/releases";
 import { bundle } from "./bundle";
 import { BASE, jsonRequest, signInAsAdmin } from "./signIn";
 import { otherKey, signedBundle, signedImage } from "./signed";
 
-const LIST = "https://api.github.com/repos/iBelieve/ehymnboard/releases?per_page=10";
+const REPO = "https://api.github.com/repos/iBelieve/ehymnboard";
+const LIST = `${REPO}/releases?per_page=10`;
 const VERSION = "abc1234-20261206120000";
 const TAG = "releases/2026-12-06";
 
@@ -87,6 +89,12 @@ beforeEach(() => {
     if (request.url === LIST) {
       return Promise.resolve(Response.json(releases, { status: listStatus }));
     }
+    const byTag = releases.find(
+      (r) => request.url === `${REPO}/releases/tags/${encodeURIComponent(r.tag_name)}`,
+    );
+    if (byTag) {
+      return Promise.resolve(Response.json(byTag));
+    }
     const data = assets.get(request.url);
     return Promise.resolve(data ? new Response(data) : new Response("Not Found", { status: 404 }));
   });
@@ -101,6 +109,10 @@ describe("the admin's list of releases", () => {
     publish(TAG, await firmwareFiles());
     publish("releases/2026-11-23", { "notes.txt": "no firmware" });
     publish("releases/2026-12-13", await firmwareFiles(), true);
+    // The link is made from the tag, never taken from the answer
+    for (const r of releases) {
+      r.html_url = "javascript:alert(1)";
+    }
     const res = await admin("GET", "/api/releases");
     expect(res.status).toBe(200);
     expect(await res.json<Release[]>()).toEqual([
@@ -193,12 +205,71 @@ describe("Install on boards", () => {
 
   test("refuses a tag it can't find, or one with no firmware", async () => {
     publish("releases/2026-11-23", { "notes.txt": "no firmware" });
-    for (const tag of ["releases/2026-12-25", "releases/2026-11-23"]) {
-      const res = await install(tag);
-      expect(res.status).toBe(422);
-      expect(await res.text()).toBe(`No release ${tag} with firmware among the newest 10\n`);
-    }
+    const missing = await install("releases/2026-12-25");
+    expect(missing.status).toBe(422);
+    expect(await missing.text()).toBe("No release releases/2026-12-25\n");
+    const bare = await install("releases/2026-11-23");
+    expect(bare.status).toBe(422);
+    expect(await bare.text()).toBe("releases/2026-11-23 has no firmware attached\n");
     expect((await install("")).status).toBe(400);
+  });
+
+  test("asks GitHub for the tag, wherever it is in the list", async () => {
+    publish(TAG, await firmwareFiles());
+    expect((await install(TAG)).status).toBe(200);
+    expect(fetched.map((f) => f.url)).toContain(`${REPO}/releases/tags/releases%2F2026-12-06`);
+    expect(fetched.map((f) => f.url)).not.toContain(LIST);
+  });
+
+  test("refuses a release older than the one offered, which the boards would refuse", async () => {
+    const newer = "abc1234-20261213120000";
+    const older = "abc1234-20261206120000";
+    publish("releases/2026-12-13", await firmwareFiles(newer, await signedBundle(newer, 2e9)));
+    publish("releases/2026-12-06", await firmwareFiles(older, await signedBundle(older, 2e9 - 1)));
+    expect((await install("releases/2026-12-13")).status).toBe(200);
+    const res = await install("releases/2026-12-06");
+    expect(res.status).toBe(409);
+    expect(await res.text()).toBe(
+      "releases/2026-12-06 is an older release than the firmware the boards are offered now, which they'd refuse\n",
+    );
+    expect(await firmware()).toMatchObject({ version: newer, release: "releases/2026-12-13" });
+    // An upload from before signing (the bridge, say) offers no release
+    // number, so any release installs after it
+    const form = new FormData();
+    form.set("version", "bridge-20261201");
+    form.set("image", new File([new Uint8Array(512).fill(7)], "fw.bin"));
+    const upload = await exports.default.fetch(
+      new Request(`${BASE}/firmware`, {
+        method: "POST",
+        headers: { ...AUTH, Origin: BASE },
+        body: form,
+      }),
+    );
+    expect(upload.status, await upload.clone().text()).toBe(201);
+    expect(await firmware()).toMatchObject({ release: null, signed: false });
+    expect((await install("releases/2026-12-06")).status).toBe(200);
+    expect(await firmware()).toMatchObject({ version: older, signed: true });
+    // Left as the other tests expect: firmware from before signing
+    await exports.default.fetch(
+      new Request(`${BASE}/firmware`, {
+        method: "POST",
+        headers: { ...AUTH, Origin: BASE },
+        body: form,
+      }),
+    );
+  });
+
+  test("says so when GitHub's answer breaks off, or the key is broken", async () => {
+    vi.mocked(globalThis.fetch).mockResolvedValue(new Response("{ not json"));
+    const res = await admin("GET", "/api/releases");
+    expect(res.status).toBe(502);
+    expect(await res.text()).toBe("GitHub's answer for the releases broke off\n");
+    expect(
+      await fetchRelease({ ...env, OTA_PUBLIC_KEY: "-----BEGIN PUBLIC KEY-----\\n" }, TAG),
+    ).toBe("The server's OTA_PUBLIC_KEY isn't a P-256 public key's PEM");
+    expect(await fetchRelease({ ...env, OTA_PUBLIC_KEY: undefined }, TAG)).toBe(
+      "The server has no OTA_PUBLIC_KEY to check releases with",
+    );
   });
 
   test("refuses a bundle bigger than two slots without downloading it", async () => {

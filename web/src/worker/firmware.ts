@@ -92,24 +92,61 @@ const SLOTS = ["A", "B"] as const;
 /** A signed image's trailer. */
 export type SignedImage = { slot: number; release: number; version: string };
 
-/** A signed image's trailer, unchecked, or why it has none. */
+// Where each field is in the trailer
+const SLOT_AT = 8;
+const RELEASE_AT = 12;
+const BINARY_BYTES_AT = 16;
+const VERSION_AT = 20;
+const SIGNATURE_AT = TRAILER_SIZE - SIGNATURE_SIZE;
+
+const zeroes = (bytes: Uint8Array) => bytes.every((b) => b === 0);
+
+/**
+ * A signed image's trailer, its signature unchecked, or why it has none. As
+ * strict as the board (signed_image.cpp's decode and check): the version
+ * ends in a NUL, the bytes between the fields are zeroes, and the binary's
+ * length, padded to whole pages, is the image's without the trailer.
+ */
 export function signedImage(image: Bytes): SignedImage | string {
   if (image.length < TRAILER_SIZE + FIRMWARE_PAGE_SIZE || image.length % FIRMWARE_PAGE_SIZE) {
     return "isn't whole pages with a trailer";
   }
-  const fields = image.subarray(image.length - TRAILER_SIZE);
-  if (!SIGNED_MAGIC.every((byte, i) => fields[i] === byte)) {
+  const trailer = image.subarray(image.length - TRAILER_SIZE);
+  if (!SIGNED_MAGIC.every((byte, i) => trailer[i] === byte)) {
     return "isn't signed";
   }
-  const view = new DataView(fields.buffer, fields.byteOffset, fields.byteLength);
-  const at = SIGNED_MAGIC.length;
-  const version = fields.subarray(at + 12, at + 12 + VERSION_SIZE);
+  const view = new DataView(trailer.buffer, trailer.byteOffset, trailer.byteLength);
+  const version = trailer.subarray(VERSION_AT, VERSION_AT + VERSION_SIZE);
   const end = version.indexOf(0);
+  if (
+    end < 0 ||
+    !zeroes(trailer.subarray(VERSION_AT + end, SIGNATURE_AT)) ||
+    !zeroes(trailer.subarray(SLOT_AT + 1, RELEASE_AT))
+  ) {
+    return "has a broken trailer";
+  }
+  const binaryBytes = view.getUint32(BINARY_BYTES_AT, true);
+  const padded = Math.ceil(binaryBytes / FIRMWARE_PAGE_SIZE) * FIRMWARE_PAGE_SIZE;
+  if (padded + TRAILER_SIZE !== image.length) {
+    return "isn't the size its trailer says";
+  }
   return {
-    slot: view.getUint8(at),
-    release: view.getUint32(at + 4, true),
-    version: new TextDecoder().decode(end < 0 ? version : version.subarray(0, end)),
+    slot: view.getUint8(SLOT_AT),
+    release: view.getUint32(RELEASE_AT, true),
+    version: new TextDecoder().decode(version.subarray(0, end)),
   };
+}
+
+/**
+ * The release number of a bundle's slot A image, if it's a signed image (its
+ * signature unchecked): firmware from before signing, the bridge's included,
+ * has none.
+ */
+export function bundleRelease(upload: Bytes): number | null {
+  const images = splitImages(upload);
+  const fields = typeof images === "string" || images.length !== 2 ? null : images[0];
+  const signed = fields ? signedImage(fields) : null;
+  return signed && typeof signed !== "string" ? signed.release : null;
 }
 
 /** The release key's public half (device/certs/ota-signing.pub.pem), from its PEM. */

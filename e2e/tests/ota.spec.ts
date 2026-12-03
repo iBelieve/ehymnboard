@@ -42,22 +42,16 @@ test("a published release is installed over the air and reported", async ({
   await expect(await admin.boardField(board.id, "Firmware")).toHaveText(onVersion(build.version), {
     useInnerText: true,
   });
-  const shown = board.emu.displays.length;
-  expect(shown).toBe(3);
+  expect(board.emu.displays.length).toBe(3);
 
   // A new release is published.
   await publishRelease(request, NEXT, build.bundleFor(NEXT));
   await admin.openBoards();
   await expect(admin.page.getByText(`Latest firmware ${NEXT}`)).toBeVisible();
 
+  // The board installs it, keeping its panels, and the admin shows it on it.
   await board.installs(build.version, NEXT);
-
-  // The admin shows the board on the new release...
   await expect(await admin.boardField(board.id, "Firmware")).toHaveText(onVersion(NEXT), {
     useInnerText: true,
   });
-  // ...and the update kept its saved screens: nothing downloaded or redrawn.
-  const after = await board.quiet(60_000);
-  expect(after.images).toEqual([]);
-  expect(board.emu.displays.length).toBe(shown);
 });

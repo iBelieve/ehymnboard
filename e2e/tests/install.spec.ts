@@ -22,8 +22,7 @@
 // keeping their panels. A release whose signature doesn't hold is refused
 // and never offered.
 import { OtaBuild } from "../../device/emulator/src/ota-image.ts";
-import { expect, FIRMWARE, onVersion, screenshot, test } from "./fixtures.ts";
-import { FakeGitHub } from "./github.ts";
+import { expect, FIRMWARE, onVersion, publishRelease, screenshot, test } from "./fixtures.ts";
 
 const BUNDLE = "ehymnboard_ota_bundle.bin";
 const VERSION = "firmware_version.txt";
@@ -33,17 +32,11 @@ test.skip(
   "another server asks the real GitHub, not the tests' stand-in",
 );
 
-let github: FakeGitHub;
-test.beforeEach(async () => {
-  github = await FakeGitHub.start();
-});
-test.afterEach(async () => {
-  await github.stop();
-});
-
 test("a release on GitHub is installed on the boards from the admin page", async ({
   admin,
   board,
+  github,
+  request,
 }, testInfo) => {
   const page = admin.page;
   const build = new OtaBuild(FIRMWARE);
@@ -78,8 +71,7 @@ test("a release on GitHub is installed on the boards from the admin page", async
   await admin.apply(["Hymn", "1", "", "", "", "2"]);
   await board.untilSerial(`OTA: firmware is up to date (${build.version})`);
   await board.nextUpdate();
-  const shown = board.emu.displays.length;
-  expect(shown).toBe(3);
+  expect(board.emu.displays.length).toBe(3);
 
   // The admin lists the releases, and which have firmware to install.
   await admin.openBoards();
@@ -106,21 +98,30 @@ test("a release on GitHub is installed on the boards from the admin page", async
   await release("Advent 2 A+D 2026")
     .getByRole("button", { name: "Install on every board" })
     .click();
-  await expect(release("Advent 2 A+D 2026").getByText("Installed")).toBeVisible();
+  await expect(release("Advent 2 A+D 2026").getByText("Offered to the boards")).toBeVisible();
   await expect(
     page.getByText(`Latest firmware ${NEXT} (uploaded just now, release releases/2026-12-06)`),
   ).toBeVisible();
 
-  // Only the good release reaches the board, which installs it...
+  // Only the good release reaches the board, which installs it, keeping its
+  // panels, and the admin shows it on it.
   await board.installs(build.version, NEXT);
   await expect(await admin.boardField(board.id, "Firmware")).toHaveText(onVersion(NEXT), {
     useInnerText: true,
   });
   await shot("4-installed.png");
-  // ...and keeps its panels: nothing downloaded or redrawn.
-  const after = await board.quiet(60_000);
-  expect(after.images).toEqual([]);
-  expect(board.emu.displays.length).toBe(shown);
+
+  // While the boards are offered firmware from before signing (the bridge,
+  // say: a board on the A/B bootloader isn't offered a single image), the
+  // confirmation warns that a board still on such firmware can't install a
+  // release.
+  await publishRelease(request, "bridge-e2e", new Uint8Array(4096).fill(7));
+  await admin.openBoards();
+  await release("Advent 2 A+D 2026").getByRole("button", { name: "Install…" }).click();
+  await expect(release("Advent 2 A+D 2026")).toContainText(
+    "install one only once every board runs the bridge",
+  );
+  await shot("5-unsigned-warning.png");
   // The server downloaded each release it was asked to install, once.
   expect(github.requests.filter((p) => p.startsWith("/download/")).toSorted()).toEqual([
     `/download/releases/2026-12-06/${BUNDLE}`,

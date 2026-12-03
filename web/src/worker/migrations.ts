@@ -81,9 +81,11 @@ export const MIGRATIONS: readonly string[] = [
       'https://hc-ping.com/6c7ef2cb-71b8-492e-9e11-4ddfacf29d0c');
   `,
   // 4: the GitHub release the firmware came from, if it came from one
-  // ("Install on boards", releases.ts)
+  // ("Install on boards", releases.ts), and its images' release number, if
+  // they're signed (firmware.ts's bundleRelease)
   `
   ALTER TABLE firmware ADD COLUMN release TEXT;
+  ALTER TABLE firmware ADD COLUMN release_number INTEGER;
   `,
 ];
 

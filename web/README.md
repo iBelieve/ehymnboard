@@ -226,12 +226,12 @@ one on the boards (see device/README.md, "Releases"). The Worker downloads the
 release's OTA bundle and checks its signatures before it offers it
 (`src/worker/releases.ts`), with these vars:
 
-| Var              | What it's for                                                                                                                                                                                          |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `OTA_PUBLIC_KEY` | The release key's public half: `device/certs/ota-signing.pub.pem`'s text. Without it, nothing installs from GitHub (uploads still work)                                                                |
-| `GITHUB_TOKEN`   | Optional secret: a fine-grained token with read-only access to public repositories, for GitHub's limit of 5,000 requests an hour instead of 60 per address, which the Worker shares with other Workers |
-| `GITHUB_API`     | GitHub's API, `https://api.github.com` unless set (the e2e tests point it at a stand-in)                                                                                                               |
-| `RELEASES_REPO`  | The repository whose releases are listed, `iBelieve/ehymnboard` unless set                                                                                                                             |
+| Var              | What it's for                                                                                                                                                                                      |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OTA_PUBLIC_KEY` | The release key's public half: `device/certs/ota-signing.pub.pem`'s text. Without it, nothing installs from GitHub (uploads still work)                                                            |
+| `GITHUB_TOKEN`   | A secret, for production: a fine-grained token with read-only access to public repositories. Without it, GitHub allows 60 requests an hour per address, which the Worker shares with other Workers |
+| `GITHUB_API`     | GitHub's API, `https://api.github.com` unless set (the e2e tests point it at a stand-in)                                                                                                           |
+| `RELEASES_REPO`  | The repository whose releases are listed, `iBelieve/ehymnboard` unless set                                                                                                                         |
 
 Set `OTA_PUBLIC_KEY` with `pnpm exec wrangler secret put OTA_PUBLIC_KEY < ../device/certs/ota-signing.pub.pem`
 (it isn't secret, but a secret keeps its line breaks and outlives deploys),

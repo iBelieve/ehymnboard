@@ -105,6 +105,31 @@ describe("a release's bundle", () => {
     );
   });
 
+  test("isn't, with a trailer the boards would refuse", async () => {
+    // As signed_image.cpp's decode and check: each change is refused before
+    // the signature is checked
+    const broken = async (at: number, value: number) => {
+      const a = await image(0);
+      a[a.length - 256 + at] = value;
+      return check(bundle(a, await image(1)));
+    };
+    // Between the slot and the release
+    expect(await broken(9, 1)).toBe("Slot A's image has a broken trailer");
+    // A version with no NUL in its 48 bytes, or something after its NUL
+    const unterminated = await image(0, { version: "v".repeat(48) });
+    expect(await check(bundle(unterminated, await image(1)))).toBe(
+      "Slot A's image has a broken trailer",
+    );
+    expect(await broken(20 + VERSION.length + 1, 1)).toBe("Slot A's image has a broken trailer");
+    // The binary's length (1000), not the image's, or none
+    expect(await broken(16, 0)).toBe("Slot A's image isn't the size its trailer says");
+    const empty = await image(0);
+    empty.fill(0, empty.length - 256 + 16, empty.length - 256 + 20);
+    expect(await check(bundle(empty, await image(1)))).toBe(
+      "Slot A's image isn't the size its trailer says",
+    );
+  });
+
   test("isn't, unsigned, or a single image", async () => {
     const page = new Uint8Array(256);
     expect(await check(bundle(page, page))).toBe("Slot A's image isn't whole pages with a trailer");

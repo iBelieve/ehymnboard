@@ -98,7 +98,8 @@ export function BoardsPage({ viewer }: { viewer: Viewer }) {
         )}
         {viewer.role === "admin" && state && (
           <Releases
-            installed={state.firmware?.release ?? null}
+            offered={state.firmware?.release ?? null}
+            unsigned={state.firmware?.signed === false}
             now={now}
             onInstalled={() => reload.current?.()}
           />

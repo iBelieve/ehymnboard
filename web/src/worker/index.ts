@@ -532,7 +532,10 @@ app.post("/api/releases/install", requireAdmin, async (c) => {
   if (typeof found === "string") {
     return c.text(`${found}\n`, 422);
   }
-  const info = await board(c.env).saveFirmware(found.version, found.bundle.buffer, tag);
+  const info = await board(c.env).installRelease(found.version, found.bundle.buffer, tag);
+  if (typeof info === "string") {
+    return c.text(`${info}\n`, 409);
+  }
   console.log(
     `Firmware ${info.version} (${info.size} bytes) installed from release ${tag} by ${c.get("viewer").email}`,
   );

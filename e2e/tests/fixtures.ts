@@ -32,6 +32,7 @@ import {
 import { tunnelTo } from "../../device/emulator/src/backend.ts";
 import { Emulator } from "../../device/emulator/src/emulator.ts";
 import { toPng } from "./frames.ts";
+import { FakeGitHub } from "./github.ts";
 
 /** The firmware under test: $FIRMWARE_UF2, or device/build/ehymnboard.uf2. */
 export const FIRMWARE =
@@ -91,7 +92,8 @@ export function onVersion(version: string) {
 /** A screenshot of the whole page, attached to the test's report as `name`. */
 export async function screenshot(page: Page, testInfo: TestInfo, name: string) {
   const file = testInfo.outputPath(name);
-  await page.screenshot({ path: file, fullPage: true });
+  // Transitions finished, as a person sees the page a moment later
+  await page.screenshot({ path: file, fullPage: true, animations: "disabled" });
   await testInfo.attach(name, { path: file, contentType: "image/png" });
 }
 
@@ -355,9 +357,11 @@ export class Board {
 
   /**
    * Runs until the board, offered `to` while it runs `from`, downloads and
-   * verifies it, reboots into it from slot B and commits it.
+   * verifies it, reboots into it from slot B and commits it; then for a
+   * minute more, in which it must download and draw nothing.
    */
   async installs(from: string, to: string) {
+    const shown = this.emu.displays.length;
     // The server pushes the new version to the board at once; it downloads
     // and verifies it, and the bootloader starts it from slot B.
     await this.untilSerial(`OTA: updating from ${from} to ${to}`, 30_000);
@@ -369,7 +373,11 @@ export class Board {
     await this.untilSerial("OTA: firmware is healthy, committing", 120_000);
     await this.untilSerial(`OTA: firmware is up to date (${to})`, 120_000);
     expect(this.emu.reboots, "one reboot, into the new release").toBe(1);
-    // It stays on the new release: one download, of slot B's image.
+    // The update kept its saved screens: nothing downloaded or redrawn...
+    const after = await this.quiet(60_000);
+    expect(after.images).toEqual([]);
+    expect(this.emu.displays.length).toBe(shown);
+    // ...and it stays on the new release: one download, of slot B's image.
     const downloads = this.emu.net.requests.filter((r) => r.path === "/firmware/image");
     expect(downloads.map((r) => [r.query.target_version, r.query.slot, r.status])).toEqual([
       [to, "b", 200],
@@ -408,7 +416,28 @@ export class Board {
  * after the test, the server is made to offer the firmware under test, so
  * a release left over on the server can't update a board by surprise.
  */
-export const test = base.extend<{ admin: AdminPage; backend: string; board: Board }>({
+export const test = base.extend<
+  { admin: AdminPage; backend: string; board: Board; github: FakeGitHub },
+  { githubServer: FakeGitHub }
+>({
+  // The tests' own server asks it for releases (playwright.config.ts): up
+  // for the whole run, so every page that lists releases gets an answer
+  githubServer: [
+    // Playwright reads a fixture's dependencies from its first parameter
+    // oxlint-disable-next-line no-empty-pattern
+    async ({}, use) => {
+      const github = await FakeGitHub.start();
+      await use(github);
+      await github.stop();
+    },
+    { scope: "worker", auto: true },
+  ],
+  // With no releases, unless the test publishes some
+  github: async ({ githubServer }, use) => {
+    githubServer.requests.length = 0;
+    await use(githubServer);
+    githubServer.releases = [];
+  },
   // Signed in with the browser's session (see signIn.setup.ts), as the page
   // is. Its cookie is Secure, so away from this machine it's only sent over
   // https, which the browser upgrades a preview's http:// URL to itself.

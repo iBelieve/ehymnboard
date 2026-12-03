@@ -25,16 +25,6 @@ type Asset = { name: string; size: number; url: string };
 
 type GitHubRelease = Release & { assets: Asset[] };
 
-/** `fetch`, or why GitHub couldn't be reached. */
-async function get(url: string, headers: Record<string, string>): Promise<Response | string> {
-  try {
-    return await fetch(url, { headers });
-  } catch (e) {
-    console.warn(`Couldn't reach ${url}: ${String(e)}`);
-    return "Couldn't reach GitHub";
-  }
-}
-
 /** A field of a JSON object, if it is one. */
 function field(value: unknown, key: string): unknown {
   if (typeof value !== "object" || value === null) {
@@ -56,8 +46,8 @@ function asset(value: unknown): Asset | null {
   return name && url && typeof size === "number" ? { name, size, url } : null;
 }
 
-/** A release from GitHub's list, if it's published. */
-function release(value: unknown): GitHubRelease | null {
+/** A release from GitHub, if it's published. */
+function release(value: unknown, repo: string): GitHubRelease | null {
   const tag = text(value, "tag_name");
   const assets = field(value, "assets");
   if (!tag || field(value, "draft") === true || !Array.isArray(assets)) {
@@ -67,51 +57,90 @@ function release(value: unknown): GitHubRelease | null {
   return {
     tag,
     name: text(value, "name") || tag,
-    url: text(value, "html_url"),
+    // Made here, not taken from the answer: it's a link on the admin page
+    url: `https://github.com/${repo}/releases/tag/${tag}`,
     publishedAt: text(value, "published_at"),
     installable: [BUNDLE_ASSET, VERSION_ASSET].every((name) => found.some((a) => a.name === name)),
     assets: found,
   };
 }
 
-/** The newest releases, from GitHub, or why they couldn't be had. */
-async function githubReleases(env: Env): Promise<GitHubRelease[] | string> {
-  const api = env.GITHUB_API ?? GITHUB_API;
-  const repo = env.RELEASES_REPO ?? RELEASES_REPO;
-  const headers: Record<string, string> = {
-    Accept: "application/vnd.github+json",
-    "User-Agent": "hymnboard",
-  };
+/** What the Worker asks GitHub for. */
+type Ask<T> = {
+  url: string;
+  headers?: Record<string, string>;
+  /** Names it in a message. */
+  what: string;
+  /** The message if there's no such thing. */
+  notFound?: string;
+  read: (res: Response) => Promise<T>;
+};
+
+/**
+ * GitHub's answer, read, or why there's none: GitHub unreachable, a status
+ * other than 200, or a body cut off or not what `read` reads.
+ */
+async function get<T>({ url, headers = {}, what, notFound, read }: Ask<T>): Promise<T | string> {
+  let res;
+  try {
+    res = await fetch(url, { headers: { "User-Agent": "hymnboard", ...headers } });
+  } catch (e) {
+    console.warn(`Couldn't reach ${url}: ${String(e)}`);
+    return "Couldn't reach GitHub";
+  }
+  if (res.status === 404 && notFound) {
+    return notFound;
+  }
+  if (!res.ok) {
+    console.warn(`GitHub answered ${res.status} for ${url}: ${await res.text().catch(String)}`);
+    return `GitHub answered ${res.status} for ${what}`;
+  }
+  try {
+    return await read(res);
+  } catch (e) {
+    console.warn(`GitHub's answer for ${url} broke off: ${String(e)}`);
+    return `GitHub's answer for ${what} broke off`;
+  }
+}
+
+/** GitHub's API, as the Worker asks it. */
+function api(env: Env) {
+  const headers: Record<string, string> = { Accept: "application/vnd.github+json" };
   if (env.GITHUB_TOKEN) {
     headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
   }
-  const res = await get(`${api}/repos/${repo}/releases?per_page=${LISTED}`, headers);
-  if (typeof res === "string") {
-    return res;
-  }
-  if (!res.ok) {
-    console.warn(`GitHub answered ${res.status} for ${repo}'s releases: ${await res.text()}`);
-    return `GitHub answered ${res.status} for the releases`;
-  }
-  const body: unknown = await res.json();
-  if (!Array.isArray(body)) {
-    return "GitHub's list of releases isn't a list";
-  }
-  return body.map(release).filter((r): r is GitHubRelease => r !== null);
+  const repo = env.RELEASES_REPO ?? RELEASES_REPO;
+  return {
+    repo,
+    get: (path: string, what: string, notFound?: string) =>
+      get({
+        url: `${env.GITHUB_API ?? GITHUB_API}/repos/${repo}${path}`,
+        headers,
+        what,
+        notFound,
+        read: (res) => res.json<unknown>(),
+      }),
+  };
 }
 
 /** The newest releases, for the admin to pick one to install. */
 export async function listReleases(env: Env): Promise<Release[] | string> {
-  const releases = await githubReleases(env);
-  return typeof releases === "string"
-    ? releases
-    : releases.map(({ tag, name, url, publishedAt, installable }) => ({
-        tag,
-        name,
-        url,
-        publishedAt,
-        installable,
-      }));
+  const github = api(env);
+  const body = await github.get(`/releases?per_page=${LISTED}`, "the releases");
+  if (typeof body === "string") {
+    return body;
+  }
+  if (!Array.isArray(body)) {
+    return "GitHub's list of releases isn't a list";
+  }
+  return body.flatMap((value) => {
+    const found = release(value, github.repo);
+    if (!found) {
+      return [];
+    }
+    const { tag, name, url, publishedAt, installable } = found;
+    return [{ tag, name, url, publishedAt, installable }];
+  });
 }
 
 /** An asset's bytes, if it's no bigger than `max`. */
@@ -119,15 +148,27 @@ async function download(found: Asset, max: number): Promise<Uint8Array<ArrayBuff
   if (found.size > max) {
     return `${found.name} is ${found.size} bytes, more than a release's`;
   }
-  const res = await get(found.url, { "User-Agent": "hymnboard" });
-  if (typeof res === "string") {
-    return res;
+  const bytes = await get({
+    url: found.url,
+    what: found.name,
+    read: async (res) => new Uint8Array(await res.arrayBuffer()),
+  });
+  return typeof bytes !== "string" && bytes.length > max
+    ? `${found.name} is bigger than it said`
+    : bytes;
+}
+
+/** The release key's public half, or why the server has none. */
+async function releaseKey(env: Env): Promise<CryptoKey | string> {
+  if (!env.OTA_PUBLIC_KEY) {
+    return "The server has no OTA_PUBLIC_KEY to check releases with";
   }
-  if (!res.ok) {
-    return `GitHub answered ${res.status} for ${found.name}`;
+  try {
+    return await importOtaKey(env.OTA_PUBLIC_KEY);
+  } catch (e) {
+    console.warn(`OTA_PUBLIC_KEY: ${String(e)}`);
+    return "The server's OTA_PUBLIC_KEY isn't a P-256 public key's PEM";
   }
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  return bytes.length > max ? `${found.name} is bigger than it said` : bytes;
 }
 
 /**
@@ -138,18 +179,24 @@ export async function fetchRelease(
   env: Env,
   tag: string,
 ): Promise<{ version: string; bundle: Uint8Array<ArrayBuffer> } | string> {
-  if (!env.OTA_PUBLIC_KEY) {
-    return "The server has no OTA_PUBLIC_KEY to check releases with";
+  const key = await releaseKey(env);
+  if (typeof key === "string") {
+    return key;
   }
-  const releases = await githubReleases(env);
-  if (typeof releases === "string") {
-    return releases;
+  const github = api(env);
+  const body = await github.get(
+    `/releases/tags/${encodeURIComponent(tag)}`,
+    tag,
+    `No release ${tag}`,
+  );
+  if (typeof body === "string") {
+    return body;
   }
-  const found = releases.find((r) => r.tag === tag);
+  const found = release(body, github.repo);
   const bundleAsset = found?.assets.find((a) => a.name === BUNDLE_ASSET);
   const versionAsset = found?.assets.find((a) => a.name === VERSION_ASSET);
   if (!found || !bundleAsset || !versionAsset) {
-    return `No release ${tag} with firmware among the newest ${LISTED}`;
+    return `${tag} has no firmware attached`;
   }
   const [version, bundle] = await Promise.all([
     download(versionAsset, MAX_VERSION_SIZE),
@@ -165,6 +212,6 @@ export async function fetchRelease(
   if (!FIRMWARE_VERSION_PATTERN.test(versionText) || versionText === "-") {
     return `${tag}'s ${VERSION_ASSET} isn't a version`;
   }
-  const error = await releaseError(bundle, versionText, await importOtaKey(env.OTA_PUBLIC_KEY));
+  const error = await releaseError(bundle, versionText, key);
   return error ? `${tag}: ${error}` : { version: versionText, bundle };
 }
