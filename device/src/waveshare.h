@@ -53,21 +53,14 @@ class Waveshare13K
      */
     Waveshare13K(SPI &spi, int id, uint pin_power, uint pin_cs, uint pin_dc, uint pin_reset, uint pin_busy)
         : spi(spi), id(id), power(pin_power, LOW), cs(pin_cs, HIGH), dc(pin_dc, LOW), reset(pin_reset, HIGH),
-          busy(pin_busy), next_panel(first_panel)
+          busy(pin_busy)
     {
-        first_panel = this;
     }
-    // Each panel is listed once, for shutdownAll()
-    Waveshare13K(const Waveshare13K &) = delete;
-    Waveshare13K &operator=(const Waveshare13K &) = delete;
 
-    void init();
+    // Powers the panel on and sets it up. False if its BUSY stays high after
+    // the reset (its controller is stuck): then shutdown(), as after an update.
+    bool init();
     void shutdown();
-
-    // Switches every panel off (see shutdown()): one stayed busy too long and
-    // the board reboots, which mustn't leave the others powered, loaded or
-    // updating beside it
-    static void shutdownAll();
 
     // Loads `buffer` into the panel's RAM for a full update, which
     // startUpdate() then runs. Call init() first.
@@ -84,8 +77,9 @@ class Waveshare13K
 
     // Gets the panel ready to run the update loaded (loadFull or
     // loadPartial): for a partial one, loads its waveform, which keeps the
-    // panel busy for a moment. Call it before startUpdate().
-    void prepareUpdate();
+    // panel busy for a moment. Call it before startUpdate(). False if the
+    // panel stayed busy (its controller is stuck): then shutdown().
+    bool prepareUpdate();
 
     // Starts the update loaded and prepared, and returns once the panel is
     // busy with it. False if it never got busy: it didn't start the update
@@ -94,6 +88,10 @@ class Waveshare13K
 
     // Whether the panel is still busy with the update startUpdate() started
     bool updating();
+
+    // Whether the update startUpdate() started has kept the panel busy for so
+    // long that its controller is stuck: then shutdown(); it didn't draw
+    bool stuck() const;
 
     // How the update startUpdate() started went, once it's over (updating()
     // is false): DRAWN, or NO_RESPONSE if it ended far too soon to have drawn
@@ -107,18 +105,18 @@ class Waveshare13K
 
   private:
     void setRamCounters();
-    void loadPartialWaveform();
+    bool loadPartialWaveform();
 
     void sendCommand(uint8_t command);
     void sendData(uint8_t data);
     void sendData(const uint8_t *data, size_t len);
 
-    void waitUntilIdle();
-    void waitWhileBusy();
+    bool waitUntilIdle(uint32_t timeout_ms);
+    bool waitWhileBusy(uint32_t timeout_ms);
     bool waitForBusy();
 
-    void hardwareReset();
-    void softwareReset();
+    bool hardwareReset();
+    bool softwareReset();
 
     SPI &spi;
     const int id;
@@ -131,7 +129,4 @@ class Waveshare13K
     bool partial = false;
     uint32_t update_started_ms = 0;
     uint32_t update_ended_ms = 0;
-    // Every panel, the newest first, for shutdownAll()
-    static inline Waveshare13K *first_panel = nullptr;
-    Waveshare13K *const next_panel;
 };

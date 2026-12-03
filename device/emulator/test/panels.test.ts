@@ -19,6 +19,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { RAM_BYTES, REFRESH_MS } from "../src/epaper.ts";
+import { testImage } from "../src/emulator.ts";
 import { assertNoPanelFaults, boot, count, waitForFirstImages } from "./helpers.ts";
 
 // What Waveshare's own driver sends for one full update: init() then
@@ -70,26 +71,38 @@ test("each screen gets exactly the full update sequence Waveshare documents", ()
   );
 });
 
-test("a panel stuck busy makes the firmware give up after 30 s and reboot", () => {
+/** The last `shown` message the board sent. */
+function lastShown(emu: ReturnType<typeof boot>) {
+  return emu.server.sockets
+    .at(-1)
+    ?.received.filter((m) => m.startsWith("shown "))
+    .at(-1);
+}
+
+test("a panel stuck busy counts as one that didn't draw, without a reboot, and the other screens still update", () => {
   const emu = boot();
+  const at = waitForFirstImages(emu);
+  const before = emu.displays.length;
   emu.board.panels[1].stuckBusy = true;
-  const at = emu.waitForSerial("Timeout waiting for busy pin to go low", 90_000);
-  // Screen 2 hangs as it's reset to load its image, and the panels update
-  // only once all three are loaded, so none has drawn: screen 1 is loaded
-  // but waits for the others
-  assert.deepEqual(emu.displays, [], "nothing drawn before screen 2 hung");
-  // The serial output can arrive before the firmware gets to the power pin.
-  // Screen 1, loaded, is switched off too, not left on through the reboot
-  emu.waitFor(
-    "every panel to be switched off",
-    () => emu.board.panels.every((p) => !p.powered),
-    1_000,
+  // All three change: the board used to reboot on screen 2 every round,
+  // redrawing screen 1 each time and never reaching screen 3
+  for (const screen of [1, 2, 3]) {
+    emu.server.images.set(screen, { etag: `stuck-${screen}`, body: testImage(screen, 2) });
+  }
+  emu.server.pushState();
+  emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, at);
+  emu.waitFor("the shown message", () => lastShown(emu) === "shown stuck-1 - stuck-3", 30_000);
+  emu.run(120_000);
+  assert.deepEqual(
+    emu.displays.slice(before).map((d) => d.screen),
+    [1, 3],
   );
-  emu.waitFor("a watchdog reset", () => emu.reboots >= 1, 60_000);
-  emu.waitForSerial("Rebooted due to watchdog timeout!", 15_000, at);
+  assert.equal(count(emu, "BUSY stayed high for 1000 ms: the panel is stuck"), 2);
+  assert.equal(emu.reboots, 0);
+  assertNoPanelFaults(emu);
 });
 
-test("a panel stuck busy in an update makes the firmware give up after 30 s, the others drawn", () => {
+test("a panel stuck busy in its update counts as one that didn't draw, beside the others drawing", () => {
   const emu = boot();
   const at = waitForFirstImages(emu);
   const before = emu.displays.length;
@@ -99,7 +112,9 @@ test("a panel stuck busy in an update makes the firmware give up after 30 s, the
     emu.server.setImageBody(screen, `stuck-${screen}`, image);
     return image;
   });
-  emu.waitForSerial("Timeout waiting for busy pin to go low", 90_000, at);
+  // Tried twice (the second time in a round of its own), 30 s each
+  emu.waitForSerial("Screen 2 didn't draw its image again", 150_000, at);
+  emu.waitFor("the shown message", () => lastShown(emu) === "shown stuck-1 - stuck-3", 30_000);
   const drawn = emu.displays.slice(before);
   assert.deepEqual(
     drawn.map((d) => d.screen),
@@ -108,33 +123,16 @@ test("a panel stuck busy in an update makes the firmware give up after 30 s, the
   );
   assert.deepEqual(drawn[0]?.frame, images[0]);
   assert.deepEqual(drawn[1]?.frame, images[2]);
-  emu.waitFor(
-    "every panel to be switched off",
-    () => emu.board.panels.every((p) => !p.powered),
-    1_000,
+  assert.equal(count(emu, "BUSY stayed high for 30000 ms: the panel is stuck"), 2);
+  assert.ok(
+    emu.board.panels.every((p) => !p.powered),
+    "every panel switched off",
   );
-  emu.board.panels[1].stuckInUpdate = false;
-  emu.waitFor("a watchdog reset", () => emu.reboots >= 1, 60_000);
-  // What screens 1 and 3 drew was saved before the reboot, so only screen 2
-  // is drawn again after it
-  emu.waitFor("screen 2 drawn", () => emu.displays.length === before + 3, 120_000);
-  assert.deepEqual(
-    emu.displays.slice(before).map((d) => d.screen),
-    [1, 3, 2],
-  );
-  assert.deepEqual(emu.displays.at(-1)?.frame, images[1]);
   emu.run(60_000);
-  assert.equal(emu.displays.length, before + 3, "nothing else drawn");
+  assert.equal(emu.displays.length, before + 2, "nothing else drawn");
+  assert.equal(emu.reboots, 0);
   assertNoPanelFaults(emu);
 });
-
-/** The last `shown` message the board sent. */
-function lastShown(emu: ReturnType<typeof boot>) {
-  return emu.server.sockets
-    .at(-1)
-    ?.received.filter((m) => m.startsWith("shown "))
-    .at(-1);
-}
 
 test("BUSY rising a moment after an update starts isn't taken for the end of it", () => {
   // Ten times the usual: later than the 1 ms GxEPD2 allows, and BUSY read

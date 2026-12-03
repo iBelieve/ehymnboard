@@ -50,9 +50,6 @@ static constexpr uint64_t DOWNLOADS_FAILING_REBOOT_MS = 180'000;
 static constexpr uint64_t REDRAW_GIVE_UP_MS = 180'000;
 // How often the main loop runs
 static constexpr uint32_t LOOP_MS = 100;
-// How long a panel may stay busy with an update before the board gives up on
-// it and reboots (as Waveshare13K does for its other waits)
-static constexpr uint64_t PANEL_UPDATE_TIMEOUT_MS = 30'000;
 // How often the board looks at the BUSY pins of panels updating together
 static constexpr uint32_t BUSY_POLL_MS = 10;
 
@@ -234,7 +231,8 @@ struct Loaded
     std::string wanted;
     bool redraw = false;
     // Whether the panel started its update, has finished it, how that went,
-    // and whether it's switched off again
+    // and whether it's switched off again (a panel that's stuck is switched
+    // off without an update: it didn't draw)
     bool started = false;
     bool done = false;
     bool off = false;
@@ -316,7 +314,17 @@ static void load_screen(Screens &screens, const Round &round, std::size_t i, Rou
     auto &panel = *screens.panels.at(i);
     const auto *old = round.partial ? screens.images.for_partial(i) : nullptr;
     auto &loaded = results.loaded.at(i);
-    panel.init();
+    loaded.loaded = true;
+    loaded.etag = etag;
+    loaded.wanted = screens.wanted.at(i);
+    loaded.redraw = redraw;
+    if (!panel.init())
+    {
+        // Stuck at its reset: it doesn't draw this round (see note_undrawn)
+        panel.shutdown();
+        loaded.off = true;
+        return;
+    }
     loaded.partial = old != nullptr && panel.loadPartial(*old, image_buffer);
     if (!loaded.partial)
     {
@@ -328,15 +336,12 @@ static void load_screen(Screens &screens, const Round &round, std::size_t i, Rou
     {
         screens.images.loaded(i, image_buffer.data(), image_buffer.size());
     }
-    loaded.loaded = true;
-    loaded.etag = etag;
-    loaded.wanted = screens.wanted.at(i);
-    loaded.redraw = redraw;
 }
 
 // Notes how the update of each panel started this round went once it's over,
 // and switches the panel off after the moment Waveshare's drivers wait (see
-// Waveshare13K::settled). True while any is still updating or settling.
+// Waveshare13K::settled), or at once if it's stuck in the update: then it
+// didn't draw. True while any is still updating or settling.
 static bool poll_updates(Screens &screens, RoundResults &results)
 {
     bool any_updating = false;
@@ -350,6 +355,13 @@ static bool poll_updates(Screens &screens, RoundResults &results)
         }
         if (!loaded.done && panel.updating())
         {
+            if (panel.stuck())
+            {
+                panel.shutdown();
+                loaded.done = true;
+                loaded.off = true;
+                continue;
+            }
             any_updating = true;
             continue;
         }
@@ -370,11 +382,15 @@ static bool poll_updates(Screens &screens, RoundResults &results)
 }
 
 // Starts the updates of every panel loaded this round, all together, and
-// waits for them to finish, switching each panel off once it has. False if
-// one stayed busy too long: every panel is switched off, and the board must
-// reboot.
-static bool draw_loaded(Screens &screens, RoundResults &results)
+// waits for them to finish, switching each panel off once it has. A panel
+// that's stuck (BUSY stays high) counts as one that didn't draw, and is
+// switched off; the board doesn't reboot for it.
+static void draw_loaded(Screens &screens, RoundResults &results)
 {
+    // The waveforms and updates take at most 1 s a panel and 30 s together
+    // (Waveshare13K's limits), after downloads that may have been slow: a
+    // watchdog reset between the updates and their save would leave the
+    // board wrong about what the panels show
     long_watchdog_update();
     // Every waveform first: loading one keeps its panel busy for a moment,
     // which mustn't come between another's update starting and the board
@@ -382,15 +398,17 @@ static bool draw_loaded(Screens &screens, RoundResults &results)
     // for drawn (see updateEnded)
     for (std::size_t i = 0; i < SCREEN_COUNT; i++)
     {
-        if (results.loaded.at(i).loaded)
+        auto &loaded = results.loaded.at(i);
+        if (loaded.loaded && !loaded.off && !screens.panels.at(i)->prepareUpdate())
         {
-            screens.panels.at(i)->prepareUpdate();
+            screens.panels.at(i)->shutdown();
+            loaded.off = true;
         }
     }
     for (std::size_t i = 0; i < SCREEN_COUNT; i++)
     {
         auto &loaded = results.loaded.at(i);
-        if (!loaded.loaded)
+        if (!loaded.loaded || loaded.off)
         {
             continue;
         }
@@ -403,18 +421,11 @@ static bool draw_loaded(Screens &screens, RoundResults &results)
         poll_updates(screens, results);
     }
 
-    const auto since = now_ms();
+    // Each panel ends its update, or is found stuck, within 30 s
     while (poll_updates(screens, results))
     {
-        if (now_ms() - since >= PANEL_UPDATE_TIMEOUT_MS)
-        {
-            printf("Timeout waiting for busy pin to go low\n");
-            Waveshare13K::shutdownAll();
-            return false;
-        }
         sleep_ms(BUSY_POLL_MS);
     }
-    return true;
 }
 
 // Logs whether screen `i`'s next update can be a partial one, from the image
@@ -517,7 +528,7 @@ static bool update_screens(Board &board)
     // How close TLS came to running out of memory, downloading beside the socket
     tls_log_memory();
 
-    const bool settled = draw_loaded(screens, results);
+    draw_loaded(screens, results);
     note_drawn(screens, results);
 
     note_failures(screens, results.failed);
@@ -533,13 +544,6 @@ static bool update_screens(Board &board)
         new_state.save();
 
         printf("State saved to flash, %d total writes.\n", new_state.write_count);
-    }
-
-    if (!settled)
-    {
-        // Only once what the other panels drew is saved, so that after the
-        // reboot only the stuck one is drawn again
-        reset_pico();
     }
 
     return results.answered;
