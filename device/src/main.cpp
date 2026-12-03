@@ -350,7 +350,7 @@ static void act(ConnectionPolicy &policy, BoardLink &link, uint64_t now)
     case ConnectionPolicy::Action::CONNECT: {
         printf("WS: connecting...\n");
         const auto path = build_request_path("/ws", current_device_status()) + "&proto=1";
-        if (!link.client().connect(server_host(), SERVER_PORT, path, server_tls_allocator()))
+        if (!link.client().connect(server_host(), SERVER_PORT, path, server_tls_allocator(), board_secret_hex()))
         {
             policy.on_closed(now);
         }
@@ -453,6 +453,7 @@ int main()
 
     // Before anything talks to the server or takes a console command
     config_load();
+    config_seed(build_networks());
 
     if (!flash_saved_state->is_valid())
     {

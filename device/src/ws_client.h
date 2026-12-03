@@ -63,10 +63,12 @@ class WsClient : private ws::FrameSink
     // Starts connecting to ws://host:port/target, or to wss:// over the
     // connections `tls` makes. `tls` must allocate with tls_new_connection
     // (see tls.h): any allocator is taken for mbedTLS (its sessions are
-    // remembered, and 443 is the default port). Returns false (with no
+    // remembered, and 443 is the default port). `bearer`, if any, goes in the
+    // upgrade's Authorization header, over TLS only. Returns false (with no
     // on_closed() to follow) if it can't start, or a connection is already
     // under way.
-    bool connect(const char *host, uint16_t port, std::string_view target, altcp_allocator_t *tls = nullptr);
+    bool connect(const char *host, uint16_t port, std::string_view target, altcp_allocator_t *tls = nullptr,
+                 std::string_view bearer = {});
 
     // Queues a message. Returns false unless the socket is open.
     bool send(ws::Opcode opcode, const uint8_t *data, std::size_t length);
@@ -137,6 +139,7 @@ class WsClient : private ws::FrameSink
     altcp_allocator_t *tls_ = nullptr;
     std::string host_;
     std::string target_;
+    std::string bearer_;
     std::string key_;
     std::string head_;
     bool close_sent_ = false;

@@ -40,6 +40,17 @@
 static const std::map<std::string, std::string> WIFI_SSIDS;
 #endif
 
+std::vector<device_config::Network> build_networks()
+{
+    std::vector<device_config::Network> networks;
+    networks.reserve(WIFI_SSIDS.size());
+    for (const auto &[ssid, passphrase] : WIFI_SSIDS)
+    {
+        networks.push_back({ssid, passphrase});
+    }
+    return networks;
+}
+
 namespace
 {
 
