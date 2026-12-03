@@ -32,6 +32,9 @@ branch protection change, only a line in its `needs` (a step there fails if a
 job is missing). `check-pico-sdk.yml` is a separate weekly job, and
 `check-tls-roots.yml` a daily one (the live server's certificate chain
 against the roots the boards trust; it also runs when they change).
+`release.yml` builds, signs and attaches the firmware when a GitHub release
+is published (`device/README.md`, "Releases"); CI's `release-build` job
+builds a release on every change, with a key made for the run.
 Firmware builds in CI go through `.github/actions/build-firmware`, which pins
 the Pico SDK and Arm toolchain. **The device build treats all compiler
 warnings as errors in CI** (`-Wall -Wextra` plus `-DWERROR=ON`), so fix
@@ -116,8 +119,8 @@ All checks below must pass; run them locally before committing.
 - Python: deps managed by uv (`uv add --dev`, never hand-edit pins; CI runs
   `uv lock --check`); `uv run ruff check . ../tools`,
   `uv run ruff format --check . ../tools`, `uv run vulture` and
-  `uv run pytest ../tools` (`tools/` is the CRAP checker, linted and tested
-  from here)
+  `uv run pytest ../tools` (`tools/` is the CRAP checker and the release
+  check, linted and tested from here)
 - Emulator (`device/emulator/`, TypeScript run directly by Node, no build
   step): `pnpm install` (installs the workspace), then `pnpm run typecheck`
   (tsc 7), `pnpm run lint` (oxlint with type-aware rules via tsrs, all

@@ -332,6 +332,39 @@ jobs:
         if: success() || failure()
         run: uv run lizard --CCN 10 --length 80 --arguments 7 --warnings_only ../tools
 
+  # A release build, as release.yml makes one (device/README.md, "Releases"),
+  # signed with a key made for this run: it builds, and passes the release
+  # check, with none of src/secrets.h's passphrases in it although the file
+  # is there.
+  release-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: device
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Make a signing key for this run, and the example secrets
+        run: |
+          openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$RUNNER_TEMP/ota-signing.key"
+          openssl pkey -in "$RUNNER_TEMP/ota-signing.key" -pubout -out certs/ota-signing.pub.pem
+          cp src/secrets.example.h src/secrets.h
+          cp secrets.example.cmake secrets.cmake
+
+      - uses: ./.github/actions/build-firmware
+        with:
+          release: "true"
+          signing-key: ${{ runner.temp }}/ota-signing.key
+
+      # The example's passphrases, and its AES key as the build pads it
+      - name: Check the release
+        run: >
+          uv run python ../tools/check_release.py build --public-key certs/ota-signing.pub.pem
+          --forbid PASSPHRASE_1 --forbid PASSPHRASE_2 --forbid CHANGEMExxxxxxxxxxxxxxxxxxxxxxxx
+
   python:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -360,7 +393,7 @@ jobs:
         if: success() || failure()
         run: uv run vulture
 
-      - name: Test the CRAP checker
+      - name: Test the CRAP checker and the release check
         if: success() || failure()
         run: uv run pytest -p no:cacheprovider ../tools
 
@@ -427,6 +460,7 @@ jobs:
       - web
       - device-format
       - firmware
+      - release-build
       - host-tests
       - emulator
       - autobahn
