@@ -19,6 +19,7 @@
 #include "device_config.h"
 
 #include <algorithm>
+#include <string_view>
 
 #include "boot_control.h"
 #include "little_endian.h"
@@ -345,6 +346,41 @@ Refusal set_secret(Config &config, const std::string &hex)
     }
     config.secret = secret;
     return {};
+}
+
+std::string secret_hex(const Secret &secret)
+{
+    static constexpr std::string_view DIGITS = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(2 * SECRET_BYTES);
+    for (const uint8_t byte : secret)
+    {
+        hex.push_back(DIGITS[byte >> 4U]);
+        hex.push_back(DIGITS[byte & 0xFU]);
+    }
+    return hex;
+}
+
+std::optional<Config> seeded(const Config &config, const std::vector<Network> &build_networks, const Secret &new_secret)
+{
+    Config next = config;
+    if (next.networks.empty())
+    {
+        for (const auto &network : build_networks)
+        {
+            // One it won't take is left out, as decode() would leave it out
+            (void)add_network(next, network.ssid, network.passphrase);
+        }
+    }
+    if (!next.secret)
+    {
+        next.secret = new_secret;
+    }
+    if (next == config)
+    {
+        return std::nullopt;
+    }
+    return next;
 }
 
 } // namespace device_config

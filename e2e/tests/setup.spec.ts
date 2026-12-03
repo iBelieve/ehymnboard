@@ -116,7 +116,6 @@ async function show(board: Board): Promise<unknown> {
 test("a board is set up over USB from the admin page, and its panels don't change", async ({
   admin,
   board,
-  request,
 }, testInfo) => {
   const page = admin.page;
   await page.addInitScript(FAKE_SERIAL);
@@ -130,9 +129,9 @@ test("a board is set up over USB from the admin page, and its panels don't chang
     restartedAt = board.emu.serial.length;
   });
   const before = await show(board);
-  // A board fresh from a build with networks has none in its config: it
-  // joins the build's until it has some
-  expect(before).toMatchObject({ secret: false, networks: [] });
+  // A board fresh from a build with networks took them into its config at
+  // its first boot, and made a secret of its own
+  expect(before).toMatchObject({ secret: true, networks: ["SSID_1", "SSID_2"] });
 
   const shot = async (name: string) => {
     const file = testInfo.outputPath(name);
@@ -151,22 +150,31 @@ test("a board is set up over USB from the admin page, and its panels don't chang
       await expect(page.getByText("A new board")).toBeVisible();
       await shot("1-connected.png");
 
+      await expect(page.getByText("This board has a secret")).toBeVisible();
       await page.getByLabel("Name", { exact: true }).fill("Chapel Board");
-      // The network the emulator's access point is: once the board has
-      // networks of its own it joins only those, so its reconnecting shows
-      // it got the password right. And one that needs escaping
+      await page
+        .getByRole("group", { name: "WiFi networks" })
+        .locator("div")
+        .filter({ hasText: "SSID_2" })
+        .getByRole("button", { name: "Remove" })
+        .click();
+      // The network the emulator's access point is, with its password again:
+      // the board's reconnecting after shows the page wrote it right. And one
+      // that needs escaping
+      await page.getByRole("button", { name: "Add a network" }).click();
       await page.getByLabel("Network name").fill("SSID_1");
       await page.getByLabel("Password").fill("PASSPHRASE_1");
       await page.getByRole("button", { name: "Add a network" }).click();
       await page.getByLabel("Network name").nth(1).fill('Church "Guest"');
       await page.getByLabel("Password").nth(1).fill("pass phrase \\ 1");
       await shot("2-filled-in.png");
-      await page.getByRole("button", { name: "Set it up" }).click();
+      await page.getByRole("button", { name: "Set it up again" }).click();
       await expect(page.getByText("Chapel Board is set up")).toBeVisible({ timeout: 60_000 });
       for (const step of [
         "Reading the board",
         "Saving the board on the server",
         "Writing its secret",
+        "Removing the network SSID_2",
         "Adding the network SSID_1",
         'Adding the network Church "Guest"',
         "Checking what it saved",
@@ -199,9 +207,15 @@ test("a board is set up over USB from the admin page, and its panels don't chang
     const row = page.getByRole("row").filter({ hasText: board.id });
     await expect(row).toContainText("Chapel Board");
     await expect(row).toContainText("Secret set up");
+    // Connected with the secret the server made and the page wrote: with any
+    // other, the server would refuse it
+    await expect(row).toContainText("Live");
     await shot("4-hymn-boards.png");
   } finally {
     // Leave the server as it was: the emulated board has no record
-    await request.delete(`/api/boards/${board.id}`);
+    await page.evaluate(
+      (id) => fetch(`/api/boards/${id}`, { method: "DELETE" }).then(() => undefined),
+      board.id,
+    );
   }
 });

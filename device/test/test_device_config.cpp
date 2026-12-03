@@ -3,6 +3,7 @@
 #include <functional>
 #include <ostream>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <rapidcheck/gtest.h>
@@ -26,6 +27,7 @@ void showValue(const Config &config, std::ostream &os)
 using device_config::Config;
 using device_config::Network;
 using device_config::RecordBytes;
+using device_config::Secret;
 
 namespace
 {
@@ -600,4 +602,74 @@ RC_GTEST_PROP(ConfigSectorProps, APowerCutAnywhereLeavesTheOldConfigOrTheNew, ()
     // ...and the next save works either way
     sector.save(numbered(200));
     RC_ASSERT(sector.load() == numbered(200));
+}
+
+TEST(DeviceConfigSeeded, GivesABoardWithNoneTheBuildsNetworksAndASecret)
+{
+    const std::vector<Network> build = {{"Build A", "passphrase A"}, {"Build B", "passphrase B"}};
+    Secret secret{};
+    secret.fill(0xAB);
+    const auto seeded = device_config::seeded(Config{}, build, secret);
+    ASSERT_TRUE(seeded.has_value());
+    EXPECT_EQ(seeded->networks, build);
+    EXPECT_EQ(seeded->secret, secret);
+    EXPECT_EQ(seeded->host, "");
+}
+
+TEST(DeviceConfigSeeded, KeepsWhatABoardHas)
+{
+    Config config;
+    ASSERT_EQ(device_config::add_network(config, "Own", "own passphrase"), "");
+    ASSERT_EQ(device_config::set_secret(config, std::string(64, '1')), "");
+    Secret secret{};
+    secret.fill(0xAB);
+    // Its own networks, not the build's as well; its own secret
+    EXPECT_FALSE(device_config::seeded(config, {{"Build", "passphrase"}}, secret).has_value());
+
+    // Only the missing part
+    Config no_secret = config;
+    no_secret.secret.reset();
+    const auto with_secret = device_config::seeded(no_secret, {{"Build", "passphrase"}}, secret);
+    ASSERT_TRUE(with_secret.has_value());
+    EXPECT_EQ(with_secret->networks, config.networks);
+    EXPECT_EQ(with_secret->secret, secret);
+}
+
+TEST(DeviceConfigSeeded, TakesOnlyBuildNetworksABoardWouldTake)
+{
+    std::vector<Network> build;
+    build.push_back({"short", "1234567"});
+    for (int i = 0; i < 6; i++)
+    {
+        build.push_back({"Net " + std::to_string(i), "passphrase"});
+    }
+    Secret secret{};
+    const auto seeded = device_config::seeded(Config{}, build, secret);
+    ASSERT_TRUE(seeded.has_value());
+    ASSERT_EQ(seeded->networks.size(), device_config::MAX_NETWORKS);
+    EXPECT_EQ(seeded->networks.front().ssid, "Net 0");
+}
+
+TEST(DeviceConfigSeeded, ABuildWithoutNetworksGivesOnlyASecret)
+{
+    Secret secret{};
+    secret.fill(1);
+    const auto seeded = device_config::seeded(Config{}, {}, secret);
+    ASSERT_TRUE(seeded.has_value());
+    EXPECT_TRUE(seeded->networks.empty());
+    EXPECT_EQ(seeded->secret, secret);
+}
+
+TEST(DeviceConfigSecretHex, IsWhatSetSecretTakes)
+{
+    Secret secret{};
+    for (size_t i = 0; i < secret.size(); i++)
+    {
+        secret.at(i) = static_cast<uint8_t>(i * 37);
+    }
+    const auto hex = device_config::secret_hex(secret);
+    EXPECT_EQ(hex.substr(0, 6), "00254a");
+    Config config;
+    ASSERT_EQ(device_config::set_secret(config, hex), "");
+    EXPECT_EQ(config.secret, secret);
 }

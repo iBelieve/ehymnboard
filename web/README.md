@@ -86,8 +86,9 @@ secret in one of two ways:
   when it starts, so if a step fails, set the board up again.
   `src/client/boardConsole.ts` is the page's side of the console;
   `e2e/tests/setup.spec.ts` runs the page against the real firmware.
-- Enrolling: an admin's "Let it enroll" on the Hymn Boards page (or "Reset
-  secret" for a board that has one; both are
+- Enrolling, for a board that made its own secret (firmware from this
+  change on makes one at its first boot): an admin's "Let it enroll" on the
+  Hymn Boards page (or "Reset secret" for a board that has one; both are
   `POST /api/boards/<id>/reset-secret`) forgets the board's secret and closes
   its socket, and for the next hour the first secret the board sends becomes
   its own. The page shows until when, and then when it enrolled. Only then:

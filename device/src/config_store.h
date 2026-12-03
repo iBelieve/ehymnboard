@@ -22,6 +22,9 @@
 // SavedState's: the A/B layout leaves it free (see boot_control.h), and
 // neither an update nor a SavedState write touches it.
 
+#include <string>
+#include <vector>
+
 #include "device_config.h"
 
 // Reads the config from flash; call once at boot, before anything else here
@@ -29,6 +32,15 @@ void config_load();
 
 // The config as last loaded or saved: empty if the board has none
 const device_config::Config &board_config();
+
+// At boot, after config_load(): gives a board with no networks of its own
+// the build's (`build_networks`), so firmware built without them keeps them,
+// and a board with no secret one of its own, made from the RP2040's random
+// numbers, to enroll with (see device_config::seeded())
+void config_seed(const std::vector<device_config::Network> &build_networks);
+
+// The board's secret in hex, for its socket's Authorization; empty if none
+std::string board_secret_hex();
 
 // Writes `config` to flash and makes it the board's. Returns whether it
 // could; the old config stays if not.

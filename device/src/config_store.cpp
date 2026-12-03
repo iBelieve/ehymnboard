@@ -20,12 +20,15 @@
 
 #include <stdio.h>
 
+#include <cstring>
 #include <string>
+#include <vector>
 
 #include "boot_control.h"
 #include "flash_write.h"
 #include "hardware/flash.h"
 #include "pico/platform.h"
+#include "pico/rand.h"
 
 #ifndef EHYMNBOARD_SERVER_HOST
 #error "Set EHYMNBOARD_SERVER_HOST (CMakeLists.txt does)"
@@ -92,6 +95,40 @@ bool config_save(const device_config::Config &new_config)
     }
     config = new_config;
     return true;
+}
+
+void config_seed(const std::vector<device_config::Network> &build_networks)
+{
+    device_config::Secret secret{};
+    for (size_t i = 0; i < secret.size(); i += sizeof(uint64_t))
+    {
+        const uint64_t random = get_rand_64();
+        memcpy(&secret.at(i), &random, sizeof(random));
+    }
+    const auto next = device_config::seeded(config, build_networks, secret);
+    if (!next)
+    {
+        return;
+    }
+    const bool took_networks = config.networks.empty() && !next->networks.empty();
+    const bool made_secret = !config.secret;
+    if (!config_save(*next))
+    {
+        return;
+    }
+    if (took_networks)
+    {
+        printf("Config: took the build's %u network(s)\n", static_cast<unsigned>(next->networks.size()));
+    }
+    if (made_secret)
+    {
+        printf("Config: made a secret\n");
+    }
+}
+
+std::string board_secret_hex()
+{
+    return config.secret ? device_config::secret_hex(*config.secret) : std::string();
 }
 
 const char *server_host()

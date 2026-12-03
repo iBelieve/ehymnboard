@@ -19,7 +19,8 @@
 // The board's own settings (device/src/device_config.h), set over USB serial
 // as the admin's "Set up a board" page does: its WiFi networks and its server
 // live in flash, not the build, survive reboots, and setting them never
-// touches the panels.
+// touches the panels. A board with none takes the build's networks at boot,
+// and one with no secret makes its own.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { FlashOp } from "../src/board.ts";
@@ -34,7 +35,9 @@ const SAVED_STATE = 0x1ff000;
 const SECTOR_SIZE = 0x1000;
 const isConfigWrite = (op: FlashOp) => op.offset >= CONFIG && op.offset < CONFIG + SECTOR_SIZE;
 
-/** A network the build doesn't know (secrets.example.h has SSID_1 and SSID_2) */
+/** The build's networks (secrets.example.h), which a board takes at its first boot */
+const BUILD_NETWORKS = ["SSID_1", "SSID_2"];
+/** A network the build doesn't know */
 const CHURCH = { ssid: "St. Paul's WiFi", password: 'a "quoted" passphrase' };
 
 /** Types a command; returns the board's #ok/#err reply to it. */
@@ -93,14 +96,16 @@ function reboot(emu: Emulator) {
 test("joins a network set over USB, with no reboot, and keeps it across reboots", () => {
   const emu = boot({ aps: [{ ...CHURCH, rssi: -50 }] });
   emu.waitForSerial("Config: none in flash", 10_000);
+  emu.waitForSerial("Config: took the build's 2 network(s)", 1_000);
+  emu.waitForSerial("Config: made a secret", 1_000);
   emu.waitForSerial("No known SSIDs found", 15_000);
   assert.deepEqual(show(emu), {
     id: "0000000000000000",
     firmware: show(emu).firmware,
     server: "hymnboard.sonrise.io",
     nextServer: "hymnboard.sonrise.io",
-    networks: [],
-    secret: false,
+    networks: BUILD_NETWORKS,
+    secret: true,
   });
 
   // Typed while the board waits to rescan, it's joined on the rescan
@@ -112,12 +117,13 @@ test("joins a network set over USB, with no reboot, and keeps it across reboots"
   emu.waitForSerial(`Connected to ${CHURCH.ssid}`, 60_000, at);
   waitForFirstImages(emu);
   assert.equal(emu.displays.length, 3);
-  assert.deepEqual(show(emu).networks, [CHURCH.ssid]);
+  assert.deepEqual(show(emu).networks, [...BUILD_NETWORKS, CHURCH.ssid]);
 
   // A reboot keeps the network, and the panels keep what they show
   const before = savedState(emu);
   const rebooted = reboot(emu);
-  emu.waitForSerial("Config: 1 network(s), server default, no secret", 10_000, rebooted);
+  emu.waitForSerial("Config: 3 network(s), server default, has a secret", 10_000, rebooted);
+  assert.ok(!emu.serial.slice(rebooted).includes("Config: made"), "nothing more to take");
   emu.waitForSerial(`Connected to ${CHURCH.ssid}`, 30_000, rebooted);
   emu.waitForSerial("WS: live", 60_000, rebooted);
   emu.run(30_000);
@@ -146,6 +152,9 @@ test("prefers the config's networks to the build's, and adds, changes and remove
 
   // A wrong passphrase first, then `wifi add` again changes it
   assert.equal(command(emu, `wifi add "${CHURCH.ssid}" wrong-passphrase`), "#ok");
+  for (const ssid of BUILD_NETWORKS) {
+    assert.equal(command(emu, `wifi remove ${ssid}`), "#ok");
+  }
   let at = reboot(emu);
   emu.waitForSerial(`Bad auth for ${CHURCH.ssid}`, 60_000, at);
   assert.ok(
@@ -190,7 +199,7 @@ test("talks to the server set over USB after a reboot, and back to the build's",
   assert.equal(show(emu).server, "hymnboard.sonrise.io");
   assert.equal(show(emu).nextServer, "preview.example.test");
   let at = reboot(emu);
-  emu.waitForSerial("Config: 0 network(s), server preview.example.test", 10_000, at);
+  emu.waitForSerial("Config: 2 network(s), server preview.example.test", 10_000, at);
   emu.waitForSerial("WS: DNS lookup of preview.example.test failed", 60_000, at);
   assert.equal(count(emu, "DNS lookup of hymnboard.sonrise.io"), 0);
   assert.equal(show(emu).server, "preview.example.test");
@@ -239,10 +248,41 @@ test("takes a secret, refuses bad commands, and writes flash only for changes", 
   assert.equal(command(emu, `secret ${secret}`), "#ok", "the same again");
   assert.deepEqual(
     ops.filter((op) => op.offset >= CONFIG && op.offset < CONFIG + 2 * SECTOR_SIZE),
-    [{ kind: "program", offset: CONFIG, length: RECORD }],
-    "the config's first slot, once (the sector starts erased), and never SavedState's",
+    [{ kind: "program", offset: CONFIG + RECORD, length: RECORD }],
+    "the config's next slot (the first holds what it took at boot), once, and never SavedState's",
   );
   assert.equal(emu.displays.length, 3);
+});
+
+test("sends the secret it made on its socket, over TLS, and the one set over USB after", () => {
+  const emu = boot();
+  waitForFirstImages(emu);
+  /** The secret on each socket upgrade so far, if any */
+  const sent = () =>
+    emu.net.requests
+      .filter((r) => r.path === "/ws")
+      .map((r) => /\r\nAuthorization: Bearer ([^\r]*)\r\n/.exec(r.raw)?.[1]);
+  const made = sent()[0] ?? "";
+  assert.match(made, /^[0-9a-f]{64}$/);
+  assert.ok(
+    emu.net.requests.filter((r) => r.path === "/ws").every((r) => r.tls !== undefined),
+    "only over TLS",
+  );
+  assert.ok(!emu.serial.includes(made.slice(0, 16)), "it never logs it");
+
+  // The same one after a reboot: it's kept, not made again
+  let at = reboot(emu);
+  emu.waitForSerial("WS: live", 60_000, at);
+  assert.ok(!emu.serial.slice(at).includes("Config: made"));
+  assert.deepEqual(new Set(sent()), new Set([made]));
+
+  // One set over USB (the "Set up a board" page's) replaces it from the next boot
+  const secret = "0123456789abcdef".repeat(4);
+  assert.equal(command(emu, `secret ${secret}`), "#ok");
+  at = reboot(emu);
+  emu.waitForSerial("WS: live", 60_000, at);
+  assert.equal(sent().at(-1), secret);
+  assert.equal(emu.displays.length, 3, "no panel redrew");
 });
 
 test("a power cut while saving keeps the last config", () => {
@@ -256,41 +296,46 @@ test("a power cut while saving keeps the last config", () => {
   emu.typeSerial("wifi add Hall password2\n");
   emu.waitFor("the cut", cut, 10_000);
   let at = emu.serial.length;
-  emu.waitForSerial("Config: 0 network(s), server preview.example.test", 10_000, at);
+  emu.waitForSerial("Config: 2 network(s), server preview.example.test", 10_000, at);
   emu.waitForSerial("WS: DNS lookup of preview.example.test failed", 60_000, at);
 
   // The next saves go past the torn slot, and only the one after the last
   // slot erases the sector
-  for (const ssid of ["Hall", "Office", "Annex"]) {
-    assert.equal(command(emu, `wifi add ${ssid} password2`), "#ok");
+  for (const line of [
+    "wifi add Hall password2",
+    "wifi remove SSID_2",
+    "wifi add Office password2",
+  ]) {
+    assert.equal(command(emu, line), "#ok", line);
   }
+  // (The first slot holds what the board took at its first boot)
   assert.deepEqual(
     ops.filter(isConfigWrite).map((op) => [op.kind, op.offset - CONFIG]),
     [
-      ["program", 0],
       ["program", RECORD],
       ["program", 2 * RECORD],
       ["program", 3 * RECORD],
       ["erase", 0],
       ["program", 0],
+      ["program", RECORD],
     ],
   );
-  assert.deepEqual(show(emu).networks, ["Hall", "Office", "Annex"]);
+  assert.deepEqual(show(emu).networks, ["SSID_1", "Hall", "Office"]);
 
   // A cut during the erase a full sector needs: this flash model erases only
   // its first slot then, so the last config, in the fourth, stays. (A real
   // flash could be left anywhere between; the records' CRCs catch it.)
-  for (const host of ["a.example.test", "b.example.test", "c.example.test"]) {
+  for (const host of ["a.example.test", "b.example.test"]) {
     assert.equal(command(emu, `server ${host}`), "#ok");
   }
   cut = emu.board.cutPowerDuring(1, (op) => isConfigWrite(op) && op.kind === "erase");
   emu.typeSerial("server d.example.test\n");
   emu.waitFor("the cut", cut, 10_000);
   at = emu.serial.length;
-  emu.waitForSerial("Config: 3 network(s), server c.example.test", 10_000, at);
+  emu.waitForSerial("Config: 3 network(s), server b.example.test", 10_000, at);
 });
 
-test("with no whole config in flash, falls back to the build's settings", () => {
+test("with no whole config in flash, starts again from the build's settings", () => {
   const emu = boot();
   waitForFirstImages(emu);
   assert.equal(command(emu, "wifi add Hall password2"), "#ok");
@@ -302,11 +347,14 @@ test("with no whole config in flash, falls back to the build's settings", () => 
   emu.powerCycle();
   const at = emu.serial.length;
   emu.waitForSerial("Config: none in flash, using the build's", 10_000, at);
+  // A secret of its own again: an admin lets it enroll that one
+  emu.waitForSerial("Config: made a secret", 1_000, at);
   emu.waitForSerial("Connected to SSID_1", 30_000, at);
   emu.waitForSerial("WS: live", 60_000, at);
   const shown = show(emu);
   assert.equal(shown.server, "hymnboard.sonrise.io");
-  assert.deepEqual(shown.networks, []);
+  assert.deepEqual(shown.networks, BUILD_NETWORKS);
+  assert.equal(shown.secret, true);
   assert.equal(emu.displays.length, 3, "no panel redrew");
 });
 
