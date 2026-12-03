@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { BoardState, DeviceWithName, Viewer } from "../shared/api";
 import { fetchState, resetSecret } from "./api";
 import { prettyDate } from "./prettyDate";
@@ -10,6 +10,10 @@ const REFRESH_MS = 10_000;
 export function BoardsPage({ viewer }: { viewer: Viewer }) {
   const [state, setState] = useState<BoardState>();
   const [error, setError] = useState<string>();
+  // Kept apart, so the next refresh doesn't clear it
+  const [resetError, setResetError] = useState<string>();
+  // Loads the state now, in turn with the refreshes (set by the effect)
+  const reload = useRef<() => Promise<void>>(undefined);
   // The times are relative to this: reset with each refresh, so new times
   // aren't measured from an older clock.
   const [now, setNow] = useState(() => new Date());
@@ -28,9 +32,14 @@ export function BoardsPage({ viewer }: { viewer: Viewer }) {
           setNow(new Date());
           setError(undefined);
         },
-        (e: unknown) => !cancelled && request > shown && setError(String(e)),
+        (e: unknown) => {
+          if (!cancelled && request > shown) {
+            setError(String(e));
+          }
+        },
       );
     };
+    reload.current = load;
     void load();
     const timer = setInterval(() => void load(), REFRESH_MS);
     return () => {
@@ -49,6 +58,7 @@ export function BoardsPage({ viewer }: { viewer: Viewer }) {
     <SettingsPage title="Hymn Boards" wide>
       <Section>
         {error && <div className="text-error mb-4 text-sm">{error}</div>}
+        {resetError && <div className="text-error mb-4 text-sm">{resetError}</div>}
         {state && state.devices.length === 0 && (
           <p className="opacity-75">No boards have checked in yet.</p>
         )}
@@ -61,11 +71,13 @@ export function BoardsPage({ viewer }: { viewer: Viewer }) {
               viewer.role === "admin"
                 ? (id) =>
                     resetSecret(id).then(
-                      (next) => {
-                        setState(next);
-                        setError(undefined);
+                      // Shown through a load of its own, so an older
+                      // refresh can't put the secret back on the page
+                      () => {
+                        setResetError(undefined);
+                        return reload.current?.();
                       },
-                      (e: unknown) => setError(String(e)),
+                      (e: unknown) => setResetError(String(e)),
                     )
                 : undefined
             }

@@ -8,12 +8,13 @@
 // device/src/device_config.h) and sends on its socket's upgrade as
 // `Authorization: Bearer <64 hex digits>`, always over TLS with the
 // certificate checked. The server keeps only the hash. A board gets one by
-// setup over USB (the admin's "Set up a board", which writes the secret this
-// server makes), or, for a board that had none, by trust on first use: the
-// first secret a known board without one sends is taken as its own (the
-// Hymn Boards page shows when, and "Reset secret" undoes a wrong one). From
-// then on a socket with another secret is refused, and so is one with none
-// once Flagship's require-board-secret flag is on for that board.
+// setup over USB (POST /api/boards, for the admin's coming "Set up a board"
+// page to write the secret this server makes), or, for a board that had
+// none, by trust on first use: the first secret a known board without one
+// sends is taken as its own (the Hymn Boards page shows when, and "Reset
+// secret" undoes a wrong one). From then on a socket with another secret is
+// refused. Once Flagship's require-board-secret flag is on for a board, so
+// is a socket from it with no secret, whether or not it has one yet.
 
 /** A board's id, as the firmware sends it: the flash chip's unique id. */
 export const BOARD_ID_PATTERN = /^[0-9A-F]{16}$/;
@@ -36,10 +37,16 @@ export type BoardRecord = {
 /** A secret as a board sends it: 32 bytes in hex. */
 const SECRET_PATTERN = /^[0-9a-fA-F]{64}$/;
 
-/** The secret in a socket upgrade's `Authorization: Bearer`, if it has one. */
-export function bearerSecret(header: string | null): string | undefined {
-  const secret = /^Bearer\s+(\S+)$/i.exec(header ?? "")?.[1];
-  return secret !== undefined && SECRET_PATTERN.test(secret) ? secret.toLowerCase() : undefined;
+/**
+ * The secret in a socket upgrade's `Authorization: Bearer`: undefined if
+ * there's no such header, null if it holds something else.
+ */
+export function bearerSecret(header: string | null): string | null | undefined {
+  if (header === null) {
+    return undefined;
+  }
+  const secret = /^Bearer\s+(\S+)$/i.exec(header)?.[1];
+  return secret !== undefined && SECRET_PATTERN.test(secret) ? secret.toLowerCase() : null;
 }
 
 /** A new secret, in hex, as "Set up a board" writes it to a board. */

@@ -189,17 +189,25 @@ app.get("/device_booted", async (c) => {
   }
 
   let device: BoardLabel = { id: "unknown", name: "unknown", healthcheck_url: null };
+  let failure: Error | undefined;
   if (device_id) {
     const now = new Date().toISOString();
-    device = await board(c.env).updateDevice(device_id, {
-      saved_state_writes,
-      last_seen: now,
-      booted_at: now,
-      firmware_version: firmwareVersion,
-      ota_status: otaStatus,
-      ota_version: otaVersion,
-      ota_at: otaAt,
-    });
+    device = { id: device_id, name: device_id, healthcheck_url: null };
+    try {
+      device = await board(c.env).updateDevice(device_id, {
+        saved_state_writes,
+        last_seen: now,
+        booted_at: now,
+        firmware_version: firmwareVersion,
+        ota_status: otaStatus,
+        ota_version: otaVersion,
+        ota_at: otaAt,
+      });
+    } catch (error) {
+      // Still log the boot below, then fail the request
+      failure =
+        error instanceof Error ? error : new Error("Couldn't record the boot", { cause: error });
+    }
   } else {
     console.log("Warning: Ignoring device update without a device_id");
   }
@@ -219,6 +227,9 @@ app.get("/device_booted", async (c) => {
   } else {
     console.log(`Device booted: ${name} (${device_id})`);
     ping(c, device, "/log", "Device booted");
+  }
+  if (failure !== undefined) {
+    throw failure;
   }
 
   return c.body(null, 204);

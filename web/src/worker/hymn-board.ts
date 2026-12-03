@@ -10,6 +10,7 @@ import type {
   FirmwareInfo,
 } from "../shared/api";
 import {
+  BOARD_ID_PATTERN,
   bearerSecret,
   hashSecret,
   healthchecksOn,
@@ -321,7 +322,10 @@ export class HymnBoard extends DurableObject<Env> {
     if (row) {
       return row;
     }
-    const extra = (this.env.EXTRA_DEVICE_IDS ?? "").split(",").map((extraId) => extraId.trim());
+    const extra = (this.env.EXTRA_DEVICE_IDS ?? "")
+      .split(",")
+      .map((extraId) => extraId.trim())
+      .filter((extraId) => extraId !== "");
     return extra.includes(id)
       ? {
           id,
@@ -352,7 +356,9 @@ export class HymnBoard extends DurableObject<Env> {
   /**
    * Sets a board up (the admin's "Set up a board"): makes its record, or
    * renames it, and gives it a new secret, which is returned for the page to
-   * write to the board. The board's old secret, if any, stops working.
+   * write to the board. The board's old secret, if any, stops working at
+   * once, and its socket is closed: if the write doesn't happen, set it up
+   * again, or reset its secret so it enrolls the one it has.
    */
   async setUpBoard(id: string, name: string): Promise<string> {
     const secret = newSecret();
@@ -368,6 +374,7 @@ export class HymnBoard extends DurableObject<Env> {
       new Date().toISOString(),
     );
     console.log(`Board set up: ${name} (${id})`);
+    this.closeSocketsOf(id, "set up again");
     return secret;
   }
 
@@ -404,7 +411,18 @@ export class HymnBoard extends DurableObject<Env> {
       return false;
     }
     console.log(`Secret reset: ${this.nameOf(id)} (${id})`);
+    // A socket that came with the secret mustn't outlive it: the board
+    // reconnects in seconds, and enrolls the secret it has
+    this.closeSocketsOf(id, "secret reset");
     return true;
+  }
+
+  /** Closes a board's sockets, as a newer one would replace them. */
+  private closeSocketsOf(id: string, why: string): void {
+    for (const ws of this.openSockets(id)) {
+      closeQuietly(ws, CLOSE_REPLACED, why);
+      this.socketGone(ws, why);
+    }
   }
 
   /**
@@ -414,8 +432,11 @@ export class HymnBoard extends DurableObject<Env> {
    */
   private async secretRefusal(
     record: BoardRecord,
-    secret: string | undefined,
+    secret: string | null | undefined,
   ): Promise<string | undefined> {
+    if (secret === null) {
+      return "its Authorization isn't a secret";
+    }
     if (secret !== undefined) {
       const hash = await hashSecret(secret);
       if (record.secret_hash === null) {
@@ -483,9 +504,9 @@ export class HymnBoard extends DurableObject<Env> {
     );
     const devices = this.sql.exec<Device>("SELECT * FROM devices").toArray();
     // A board set up that hasn't been heard from yet
-    for (const id of records.keys()) {
-      if (!devices.some((device) => device.id === id)) {
-        devices.push(neverSeen(id));
+    for (const record of records.values()) {
+      if (record.secret_set_by === "setup" && !devices.some((device) => device.id === record.id)) {
+        devices.push(neverSeen(record.id));
       }
     }
     return devices
@@ -506,7 +527,6 @@ export class HymnBoard extends DurableObject<Env> {
           known: record !== undefined,
           secret_set_at: record?.secret_hash ? record.secret_set_at : null,
           secret_set_by: record?.secret_hash ? secretSetBy(record.secret_set_by) : null,
-          healthcheck_url: record?.healthcheck_url ?? null,
         };
       })
       .toSorted((a, b) => positionOf(records.get(a.id)) - positionOf(records.get(b.id)));
@@ -556,9 +576,10 @@ export class HymnBoard extends DurableObject<Env> {
   // -------------------------------------------------------------------------
 
   /**
-   * A board's upgrade request, already checked by the Worker (a known
-   * device_id and an Upgrade header). Accepts the socket, closes any older
-   * one from the same board, and sends the board its state.
+   * A board's upgrade request, whose Upgrade header the Worker checked.
+   * Refuses a board without a record, or with the wrong secret (see
+   * boards.ts); otherwise accepts the socket, closes any older one from the
+   * same board, and sends the board its state.
    */
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -567,10 +588,10 @@ export class HymnBoard extends DurableObject<Env> {
     const writes = url.searchParams.get("saved_state_writes");
     const now = Date.now();
     const colo = coloOf(request);
-    const record = this.boardRecord(deviceId);
+    const record = BOARD_ID_PATTERN.test(deviceId) ? this.boardRecord(deviceId) : undefined;
     if (!record) {
       console.log(`Refusing a socket from unknown device ${deviceId}`);
-      return new Response("Unknown device\n", { status: 403 });
+      return refused("Unknown device\n");
     }
     const { name } = record;
     const refusal = await this.secretRefusal(
@@ -579,7 +600,7 @@ export class HymnBoard extends DurableObject<Env> {
     );
     if (refusal !== undefined) {
       console.log(`Refusing a socket from ${name} (${deviceId}): ${refusal}`);
-      return new Response("Refused\n", { status: 403 });
+      return refused("Refused\n");
     }
 
     for (const old of this.openSockets(deviceId)) {
@@ -904,6 +925,14 @@ export class HymnBoard extends DurableObject<Env> {
       buffer,
     );
   }
+}
+
+/** A 403 for a socket, with the headers the Worker's used to have. */
+function refused(text: string): Response {
+  return new Response(text, {
+    status: 403,
+    headers: { "Content-Type": "text/plain; charset=UTF-8" },
+  });
 }
 
 function secretSetBy(by: string | null): "setup" | "enrolled" | null {

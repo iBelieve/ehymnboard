@@ -91,18 +91,48 @@ test("the boards devices.ts had are known, by name and in order", async () => {
     [LEFT, "Left Hymn Board"],
     [RIGHT, "Right Hymn Board"],
   ]);
-  expect(devices[0]!.healthcheck_url).toBe(
-    "https://hc-ping.com/a717c5f0-8a83-45f9-92a7-c79a21a437b4",
-  );
+  // Which no account sees: anyone with it could ping the check
+  expect(JSON.stringify(await state())).not.toContain("hc-ping.com");
   expect(pings).toContainEqual({
     url: "https://hc-ping.com/a717c5f0-8a83-45f9-92a7-c79a21a437b4",
     body: "Socket connected",
   });
 });
 
-test("refuses a board it has no record of", async () => {
+test("refuses a board it has no record of, or no board id", async () => {
   expect(await connect("ABCDEF0123456789")).toBe(403);
   expect(await connect("ABCDEF0123456789", SECRET)).toBe(403);
+  for (const id of ["", "%20", "e6614103e71f8d26"]) {
+    expect(await connect(id, SECRET), id).toBe(403);
+  }
+  const res = await exports.default.fetch(
+    new Request(`${BASE}/ws`, { headers: { Upgrade: "websocket" } }),
+  );
+  expect(res.status).toBe(403);
+  // As the Worker answered before the Durable Object checked
+  expect(res.headers.get("Content-Type")).toBe("text/plain; charset=UTF-8");
+  expect(await res.text()).toBe("Unknown device\n");
+});
+
+test("refuses an Authorization that isn't a secret", async () => {
+  for (const authorization of ["Bearer " + "ab".repeat(31), "Bearer xyz", "Basic abc"]) {
+    const res = await exports.default.fetch(
+      new Request(`${BASE}/ws?device_id=${LEFT}&firmware_version=v1&proto=2`, {
+        headers: { Upgrade: "websocket", Authorization: authorization },
+      }),
+    );
+    expect(res.status, authorization).toBe(403);
+  }
+  expect((await board(LEFT))?.secret_set_by).toBeNull();
+});
+
+test("only boards set up are listed before they're heard from", async () => {
+  // A fresh server (a preview, say) has the two records, but no board has
+  // checked in, so the page says so
+  const devices = (await state()).devices;
+  expect(
+    devices.every((device) => device.last_seen !== null || device.secret_set_by === "setup"),
+  ).toBe(true);
 });
 
 describe("trust on first use", () => {
@@ -123,6 +153,20 @@ describe("trust on first use", () => {
     expect(await connect(LEFT)).toBe(101);
     // Nor did the wrong one replace it
     expect(await connect(LEFT, SECRET)).toBe(101);
+  });
+
+  test("Reset secret closes the socket that came with it", async () => {
+    const res = await exports.default.fetch(
+      new Request(`${BASE}/ws?device_id=${LEFT}&firmware_version=v1&proto=2`, {
+        headers: { Upgrade: "websocket", Authorization: `Bearer ${OTHER_SECRET}` },
+      }),
+    );
+    const ws = res.webSocket!;
+    ws.accept();
+    const closed = new Promise<CloseEvent>((resolve) => ws.addEventListener("close", resolve));
+    expect((await admin("POST", `/api/boards/${LEFT}/reset-secret`)).status).toBe(200);
+    expect((await closed).code).toBe(4000);
+    expect((await board(LEFT))?.live).toBe(false);
   });
 
   test("Reset secret undoes a wrong enrollment", async () => {
@@ -231,10 +275,7 @@ describe("editing a board", () => {
       healthcheck_url: "https://hc-ping.com/new-check",
     });
     expect(res.status).toBe(200);
-    expect(await board(RIGHT)).toMatchObject({
-      name: "Pulpit Board",
-      healthcheck_url: "https://hc-ping.com/new-check",
-    });
+    expect((await board(RIGHT))?.name).toBe("Pulpit Board");
     pings.length = 0;
     expect(await connect(RIGHT)).toBe(101);
     expect(pings).toContainEqual({

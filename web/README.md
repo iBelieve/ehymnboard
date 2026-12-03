@@ -69,9 +69,10 @@ A board's secret is 32 random bytes in its flash (see
 upgrade as `Authorization: Bearer <64 hex digits>`, over TLS. A board gets a
 secret in one of two ways:
 
-- Set up over USB: `POST /api/boards` with `{ "id", "name" }`, which the
-  admin's "Set up a board" page calls, makes or renames the record and
-  answers a new secret for the page to write to the board.
+- Set up over USB: `POST /api/boards` with `{ "id", "name" }` (for the
+  admin's coming "Set up a board" page) makes or renames the record and
+  answers a new secret for the page to write to the board. The board's old
+  secret stops working at once, and its socket is closed.
 - Trust on first use: the first secret a known board without one sends
   becomes its own. The Hymn Boards page shows when, and an admin's "Reset
   secret" (`POST /api/boards/<id>/reset-secret`) forgets it, so the board's
@@ -83,7 +84,8 @@ From then on a socket with another secret is refused. One with none
 the board may connect. An admin can rename a board or change its
 healthchecks.io check, or remove it with `null`, with
 `PATCH /api/boards/<id>` (`{ "name", "healthcheck_url" }`), for example with
-`curl` and an API key.
+`curl` and an API key. Flagship rules can match a board's name, so key them
+on `deviceId` instead, or a rename takes the board out of them.
 
 ## Development
 
@@ -232,9 +234,10 @@ own store, which starts empty, so every flag is off until one is made there:
 the Worker tests put flags in it through its admin API, and the e2e tests'
 server makes `partial-refresh` on for every board (see `e2e/README.md`).
 
-| Flag              | What it does                                                                                                                                                  |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `partial-refresh` | Sends the board's `state` with `partial`, so it updates its panels with a partial refresh (see `device/README.md`). The admin shows a "Partial refresh" badge |
+| Flag                   | What it does                                                                                                                                                  |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `require-board-secret` | Refuses the board's socket unless it sends a secret (see "Boards and their secrets"). Turn it on for a board only once its firmware sends one                 |
+| `partial-refresh`      | Sends the board's `state` with `partial`, so it updates its panels with a partial refresh (see `device/README.md`). The admin shows a "Partial refresh" badge |
 
 The Durable Object evaluates the flag whenever it sends a board `state`
 (when lines or firmware change, or the board connects), and only then: a
