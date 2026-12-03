@@ -148,7 +148,7 @@ test("prefers the config's networks to the build's, and adds, changes and remove
     ],
   });
   waitForFirstImages(emu);
-  assert.equal(count(emu, "Connected to SSID_1"), 1, "with no config, the build's networks");
+  assert.equal(count(emu, "Connected to SSID_1"), 1, "the build's networks, taken into its config");
 
   // A wrong passphrase first, then `wifi add` again changes it
   assert.equal(command(emu, `wifi add "${CHURCH.ssid}" wrong-passphrase`), "#ok");
@@ -276,7 +276,8 @@ test("sends the secret it made on its socket, over TLS, and the one set over USB
   assert.ok(!emu.serial.slice(at).includes("Config: made"));
   assert.deepEqual(new Set(sent()), new Set([made]));
 
-  // One set over USB (the "Set up a board" page's) replaces it from the next boot
+  // One set over USB (the "Set up a board" page's) replaces it: on its next
+  // socket, which here comes after a reboot, as it does on the page
   const secret = "0123456789abcdef".repeat(4);
   assert.equal(command(emu, `secret ${secret}`), "#ok");
   at = reboot(emu);

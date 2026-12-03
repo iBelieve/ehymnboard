@@ -43,6 +43,9 @@ static_assert(device_config::RECORD_BYTES % FLASH_PAGE_SIZE == 0, "a record is w
 
 static device_config::Config config;
 static std::string host_this_boot;
+// Whether the record config_load() read holds only what this firmware reads
+// (not a later format's, or networks it refuses): if not, the seed leaves it
+static bool loaded_exactly = true;
 
 static const uint8_t *stored_sector()
 {
@@ -55,6 +58,7 @@ void config_load()
     if (auto found = device_config::newest(stored_sector()))
     {
         config = found->decoded.config;
+        loaded_exactly = found->decoded.exact;
         printf("Config: %u network(s), server %s, %s\n", static_cast<unsigned>(config.networks.size()),
                config.host.empty() ? "default" : config.host.c_str(), config.secret ? "has a secret" : "no secret");
     }
@@ -99,6 +103,13 @@ bool config_save(const device_config::Config &new_config)
 
 void config_seed(const std::vector<device_config::Network> &build_networks)
 {
+    if (!loaded_exactly)
+    {
+        // Saving would drop what a later firmware saved, which it needs if
+        // the board goes back to it
+        printf("Config: from a later firmware, leaving it as it is\n");
+        return;
+    }
     device_config::Secret secret{};
     for (size_t i = 0; i < secret.size(); i += sizeof(uint64_t))
     {
@@ -119,6 +130,11 @@ void config_seed(const std::vector<device_config::Network> &build_networks)
     if (took_networks)
     {
         printf("Config: took the build's %u network(s)\n", static_cast<unsigned>(next->networks.size()));
+    }
+    else if (config.networks.empty() && !build_networks.empty())
+    {
+        printf("Config: left the build's networks out (more than %u, or one it won't keep); joining them still\n",
+               static_cast<unsigned>(device_config::MAX_NETWORKS));
     }
     if (made_secret)
     {

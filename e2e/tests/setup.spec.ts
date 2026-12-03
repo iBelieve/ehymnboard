@@ -22,86 +22,10 @@
 // serial port), makes the board's record on the server, writes the secret
 // the server made, gives it its WiFi networks and restarts it. Its panels
 // don't change.
-import type { Page } from "@playwright/test";
 import { type Board, expect, test } from "./fixtures.ts";
+import { FAKE_SERIAL, connectBoard, plugIn } from "./serial.ts";
 
 test.use({ viewport: { width: 900, height: 1000 }, deviceScaleFactor: 2 });
-
-/**
- * A navigator.serial whose one port is the board's USB serial port: what
- * the page writes goes to `fakeSerialWrite`, and a `fake-serial` event's
- * text is what the board printed. Plain JavaScript, run in the page.
- */
-const FAKE_SERIAL = `(() => {
-  let feed;
-  const port = {
-    readable: null,
-    writable: null,
-    getInfo: () => ({ usbVendorId: 0x2e8a, usbProductId: 0x000a }),
-    async open() {
-      port.readable = new ReadableStream({ start: (c) => { feed = c; } });
-      port.writable = new WritableStream({
-        write: (chunk) => window.fakeSerialWrite(new TextDecoder().decode(chunk)),
-      });
-    },
-    async close() { feed = undefined; },
-  };
-  window.addEventListener("fake-serial", (e) => {
-    try { feed?.enqueue(new TextEncoder().encode(e.detail)); } catch {}
-  });
-  Object.defineProperty(navigator, "serial", {
-    value: { requestPort: async () => port, getPorts: async () => [port] },
-  });
-})();`;
-
-/**
- * Wires the page's navigator.serial to the board, and runs the board while
- * `act` does, as a board plugged into the admin's computer runs. Its USB
- * FIFO is small, so what the page writes goes in as it has room.
- */
-async function plugIn(page: Page, board: Board, act: () => Promise<void>) {
-  let typing = "";
-  const type = () => {
-    if (typing === "") {
-      return;
-    }
-    try {
-      board.emu.typeSerial(typing);
-      typing = "";
-    } catch {
-      // No room yet (or no USB port yet, while it restarts): next time
-    }
-  };
-  await page.exposeFunction("fakeSerialWrite", (text: string) => {
-    typing += text;
-    type();
-  });
-  board.emu.board.on("serial", (text) => {
-    void page
-      .evaluate((t) => window.dispatchEvent(new CustomEvent("fake-serial", { detail: t })), text)
-      .catch(() => undefined);
-  });
-  const run = { finished: false };
-  // In short slices, letting the page's calls in between: while the board
-  // has no connection open, one long run would take the event loop
-  const running = (async () => {
-    const end = board.emu.simMs + 60 * 60_000;
-    while (!run.finished) {
-      if (board.emu.simMs > end) {
-        throw new Error("the page took an hour of the board's time");
-      }
-      type();
-      await board.emu.runFor(200);
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-  })();
-  try {
-    await act();
-  } finally {
-    run.finished = true;
-    await running;
-  }
-}
 
 /** The board's `show`, typed at its console as a person at a terminal would. */
 async function show(board: Board): Promise<unknown> {
@@ -145,12 +69,12 @@ test("a board is set up over USB from the admin page, and its panels don't chang
     await expect(page.getByRole("heading", { name: "Set up a board" })).toBeVisible();
 
     await plugIn(page, board, async () => {
-      await page.getByRole("button", { name: "Connect a board" }).click();
-      await expect(page.getByText(board.id)).toBeVisible({ timeout: 30_000 });
+      await connectBoard(page, board);
       await expect(page.getByText("A new board")).toBeVisible();
       await shot("1-connected.png");
 
-      await expect(page.getByText("This board has a secret")).toBeVisible();
+      // It made a secret, but the server has no record of it: a new board
+      await expect(page.getByText("This board is set up already")).toHaveCount(0);
       await page.getByLabel("Name", { exact: true }).fill("Chapel Board");
       await page
         .getByRole("group", { name: "WiFi networks" })
@@ -168,7 +92,7 @@ test("a board is set up over USB from the admin page, and its panels don't chang
       await page.getByLabel("Network name").nth(1).fill('Church "Guest"');
       await page.getByLabel("Password").nth(1).fill("pass phrase \\ 1");
       await shot("2-filled-in.png");
-      await page.getByRole("button", { name: "Set it up again" }).click();
+      await page.getByRole("button", { name: "Set it up", exact: true }).click();
       await expect(page.getByText("Chapel Board is set up")).toBeVisible({ timeout: 60_000 });
       for (const step of [
         "Reading the board",
@@ -212,10 +136,6 @@ test("a board is set up over USB from the admin page, and its panels don't chang
     await expect(row).toContainText("Live");
     await shot("4-hymn-boards.png");
   } finally {
-    // Leave the server as it was: the emulated board has no record
-    await page.evaluate(
-      (id) => fetch(`/api/boards/${id}`, { method: "DELETE" }).then(() => undefined),
-      board.id,
-    );
+    await admin.forgetBoard(board.id);
   }
 });

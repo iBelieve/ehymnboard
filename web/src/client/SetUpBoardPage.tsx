@@ -252,6 +252,9 @@ function SetUpForm({
   onDone: (done: Done) => void;
 }) {
   const { show } = board;
+  // Whether the server has its record, with a secret: a board makes one of
+  // its own at its first boot, so its having one says nothing
+  const again = board.knownAs !== undefined;
   // The board's networks, as last read: an earlier try may have changed them
   const [networks, setNetworks] = useState(show.networks);
   const [name, setName] = useState(board.knownAs ?? "");
@@ -371,7 +374,7 @@ function SetUpForm({
   }
 
   return (
-    <Section title={show.secret ? "Set it up again" : "Set it up"}>
+    <Section title={again ? "Set it up again" : "Set it up"}>
       <form
         className="flex flex-col gap-4"
         onSubmit={(e) => {
@@ -392,10 +395,10 @@ function SetUpForm({
           onRun(running);
         }}
       >
-        {show.secret && (
+        {again && (
           <p className="text-warning-content bg-warning/30 rounded-lg p-3 text-sm">
-            This board has a secret. Setting it up again gives it a new one, and the old one stops
-            working.
+            This board is set up already. Setting it up again gives it a new secret, and its old one
+            stops working.
           </p>
         )}
         <label className="flex flex-col gap-1">
@@ -487,7 +490,7 @@ function SetUpForm({
         <Steps steps={steps} />
         {error && <div className="text-error text-sm">{error}</div>}
         <button className="btn btn-primary" type="submit" disabled={busy}>
-          {show.secret ? "Set it up again" : "Set it up"}
+          {again ? "Set it up again" : "Set it up"}
         </button>
       </form>
     </Section>

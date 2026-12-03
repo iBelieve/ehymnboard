@@ -635,19 +635,30 @@ TEST(DeviceConfigSeeded, KeepsWhatABoardHas)
     EXPECT_EQ(with_secret->secret, secret);
 }
 
-TEST(DeviceConfigSeeded, TakesOnlyBuildNetworksABoardWouldTake)
+TEST(DeviceConfigSeeded, TakesTheBuildsNetworksOnlyIfItTakesEveryOne)
 {
     std::vector<Network> build;
-    build.push_back({"short", "1234567"});
-    for (int i = 0; i < 6; i++)
+    for (size_t i = 0; i < device_config::MAX_NETWORKS; i++)
     {
         build.push_back({"Net " + std::to_string(i), "passphrase"});
     }
-    Secret secret{};
-    const auto seeded = device_config::seeded(Config{}, build, secret);
-    ASSERT_TRUE(seeded.has_value());
-    ASSERT_EQ(seeded->networks.size(), device_config::MAX_NETWORKS);
-    EXPECT_EQ(seeded->networks.front().ssid, "Net 0");
+    const Secret secret{};
+    const auto all = device_config::seeded(Config{}, build, secret);
+    ASSERT_TRUE(all.has_value());
+    EXPECT_EQ(all->networks, build);
+
+    // One too many, or one it won't take: none, and only the secret
+    auto too_many = build;
+    too_many.push_back({"Net 4", "passphrase"});
+    auto refused = build;
+    refused.back().passphrase = "1234567";
+    for (const auto &networks : {too_many, refused})
+    {
+        const auto seeded = device_config::seeded(Config{}, networks, secret);
+        ASSERT_TRUE(seeded.has_value());
+        EXPECT_TRUE(seeded->networks.empty());
+        EXPECT_EQ(seeded->secret, secret);
+    }
 }
 
 TEST(DeviceConfigSeeded, ABuildWithoutNetworksGivesOnlyASecret)

@@ -366,10 +366,14 @@ std::optional<Config> seeded(const Config &config, const std::vector<Network> &b
     Config next = config;
     if (next.networks.empty())
     {
-        for (const auto &network : build_networks)
+        // All of them or none: one left out would never be joined again, as
+        // a board with networks of its own joins only those
+        const bool all_taken = std::all_of(build_networks.begin(), build_networks.end(), [&next](const Network &n) {
+            return add_network(next, n.ssid, n.passphrase).empty();
+        });
+        if (!all_taken)
         {
-            // One it won't take is left out, as decode() would leave it out
-            (void)add_network(next, network.ssid, network.passphrase);
+            next.networks.clear();
         }
     }
     if (!next.secret)

@@ -21,33 +21,38 @@
 // an admin lets the board enroll, from the Hymn Boards page, and refuses any
 // other from then on. Its panels don't change.
 import { expect, test } from "./fixtures.ts";
+import { FAKE_SERIAL, connectBoard, plugIn } from "./serial.ts";
 
 test("a board enrolls its own secret once an admin lets it, and its panels don't change", async ({
   admin,
   board,
 }) => {
   const page = admin.page;
+  await page.addInitScript(FAKE_SERIAL);
   await admin.apply(["Hymn", "7", "", "", "", "8"]);
   await board.nextUpdate();
   const drawn = board.emu.displays.length;
 
   try {
-    // The server knows the board, but with another secret (one set up for
-    // it that never reached it): it's refused
+    // An admin sets the board up, but the secret the server made for it
+    // never reaches it: the server knows it, with another secret, and
+    // refuses it
     await admin.openBoards();
-    const made = await page.evaluate(
-      async (id) =>
-        (
-          await fetch("/api/boards", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id, name: "Enrolling Board" }),
-          })
-        ).status,
-      board.id,
-    );
-    expect(made).toBe(201);
+    await page.getByRole("link", { name: "Set up a board" }).click();
     const refused = board.emu.net.requests.length;
+    await plugIn(
+      page,
+      board,
+      async () => {
+        await connectBoard(page, board);
+        await page.getByLabel("Name", { exact: true }).fill("Enrolling Board");
+        await page.getByRole("button", { name: "Set it up", exact: true }).click();
+        await expect(page.getByText("The board didn't answer `secret`")).toBeVisible({
+          timeout: 60_000,
+        });
+      },
+      (written) => written.startsWith("secret "),
+    );
     await board.emu.until(
       "the server to refuse its socket",
       () => board.emu.net.requests.slice(refused).some((r) => r.path === "/ws" && r.status === 403),
@@ -76,10 +81,6 @@ test("a board enrolls its own secret once an admin lets it, and its panels don't
     await expect(page.getByRole("row").filter({ hasText: board.id })).toContainText("Live");
     expect(board.emu.displays.length, "no redraw").toBe(drawn);
   } finally {
-    // Leave the server as it was: the emulated board has no record
-    await page.evaluate(
-      (id) => fetch(`/api/boards/${id}`, { method: "DELETE" }).then(() => undefined),
-      board.id,
-    );
+    await admin.forgetBoard(board.id);
   }
 });
