@@ -2,8 +2,9 @@ name: CI
 
 # Every check, on every push to master and every pull request, with no path
 # filters: the jobs run in parallel, so running all of them costs little time,
-# and every check reports on every commit. The firmware is built once and
-# shared, as an artifact, with the jobs that need it. The last job, all-green, passes only if every other job passed; it is
+# and every check reports on every commit. The test firmware is built once
+# and shared, as an artifact, with the jobs that need it (release-build makes
+# a release of its own). The last job, all-green, passes only if every other job passed; it is
 # the one required status check, so adding or renaming a job needs no change
 # to the branch protection settings. check-pico-sdk.yml is separate: a weekly
 # check, not a check of a change.
@@ -14,9 +15,11 @@ on:
   pull_request:
 
 concurrency:
-  group: ci-${{ github.ref }}
-  # Cancel superseded runs on PR branches only; let every master commit finish
-  # so each one keeps its own CI result.
+  # A pull request's runs share a group, and a newer one cancels the last; each
+  # master commit has a group of its own, so none waits behind another or is
+  # cancelled (GitHub drops a waiting run when another joins its group), and
+  # each keeps its own CI result, which release.yml checks.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -139,8 +142,8 @@ jobs:
       - name: Check formatting
         run: git ls-files 'src/*.cpp' 'src/*.h' 'test/*.cpp' 'test/*.h' | xargs uv run clang-format --dry-run --Werror
 
-  # The only firmware build: the emulator, Autobahn and e2e jobs use the
-  # artifact it uploads.
+  # The test build: the emulator, Autobahn and e2e jobs use the artifact it
+  # uploads.
   firmware:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -332,6 +335,42 @@ jobs:
         if: success() || failure()
         run: uv run lizard --CCN 10 --length 80 --arguments 7 --warnings_only ../tools
 
+  # A release, as release.yml makes one (device/README.md, "Releases"): built
+  # unsigned, then signed with a key made for this run, it passes the release
+  # check, with none of src/secrets.h's passphrases in it although the file
+  # is there.
+  release-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: device
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      # The firmware checks updates with the public half
+      - name: Make a signing key for this run, and the example secrets
+        run: |
+          openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$RUNNER_TEMP/ota-signing.key"
+          openssl pkey -in "$RUNNER_TEMP/ota-signing.key" -pubout -out certs/ota-signing.pub.pem
+          cp src/secrets.example.h src/secrets.h
+          cp secrets.example.cmake secrets.cmake
+
+      - uses: ./.github/actions/build-firmware
+        with:
+          release: "true"
+
+      - name: Sign
+        run: uv run python -I cmake/ota_image.py release --key "$RUNNER_TEMP/ota-signing.key" --public-key certs/ota-signing.pub.pem build
+
+      # The example's passphrases, and its AES key as the build pads it
+      - name: Check the release
+        run: >
+          uv run python -I ../tools/check_release.py build --public-key certs/ota-signing.pub.pem
+          --forbid PASSPHRASE_1 --forbid PASSPHRASE_2 --forbid CHANGEMExxxxxxxxxxxxxxxxxxxxxxxx
+
   python:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -360,7 +399,7 @@ jobs:
         if: success() || failure()
         run: uv run vulture
 
-      - name: Test the CRAP checker
+      - name: Test the CRAP checker and the release check
         if: success() || failure()
         run: uv run pytest -p no:cacheprovider ../tools
 
@@ -427,6 +466,7 @@ jobs:
       - web
       - device-format
       - firmware
+      - release-build
       - host-tests
       - emulator
       - autobahn

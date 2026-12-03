@@ -51,19 +51,28 @@ pico_sdk_init()
 # pico_fota_bootloader): for them the build also seals the signed images into
 # a bridge bundle, ehymnboard_ota_bridge_bundle.bin.
 include(${CMAKE_CURRENT_LIST_DIR}/secrets.cmake OPTIONAL)
-if (NOT PFB_AES_KEY)
+
+# A release, as .github/workflows/release.yml builds one (README.md,
+# "Releases"): with neither WiFi networks nor the test CA compiled in, and
+# no bridge bundle, so it holds no secret and anyone may download it. It
+# needs no AES key, and uses none it's given. Checked below, once the other
+# options are known.
+option(EHYMNBOARD_RELEASE "A release build, for any board (see README.md, \"Releases\")" OFF)
+if (NOT PFB_AES_KEY AND NOT EHYMNBOARD_RELEASE)
     message(FATAL_ERROR "PFB_AES_KEY is not set: copy secrets.example.cmake to secrets.cmake and set a key")
 elseif (PFB_AES_KEY STREQUAL "CHANGEME")
     message(WARNING "PFB_AES_KEY is the example key: don't install this build on a board")
 endif()
-if (NOT PFB_AES_KEY MATCHES "^[0-9a-zA-Z]+$" OR PFB_AES_KEY MATCHES "^.................................")
+if (PFB_AES_KEY AND NOT EHYMNBOARD_RELEASE AND (NOT PFB_AES_KEY MATCHES "^[0-9a-zA-Z]+$" OR PFB_AES_KEY MATCHES "^................................."))
     message(FATAL_ERROR "PFB_AES_KEY must be at most 32 letters and digits")
 endif()
 # Padded to 32 characters with 'x', as pico_fota_bootloader does
-string(LENGTH ${PFB_AES_KEY} aes_key_length)
-math(EXPR aes_key_padding "32 - ${aes_key_length}")
-string(REPEAT "x" ${aes_key_padding} aes_key_xs)
-set(EHYMNBOARD_OTA_AES_KEY "${PFB_AES_KEY}${aes_key_xs}")
+if (PFB_AES_KEY AND NOT EHYMNBOARD_RELEASE)
+    string(LENGTH ${PFB_AES_KEY} aes_key_length)
+    math(EXPR aes_key_padding "32 - ${aes_key_length}")
+    string(REPEAT "x" ${aes_key_padding} aes_key_xs)
+    set(EHYMNBOARD_OTA_AES_KEY "${PFB_AES_KEY}${aes_key_xs}")
+endif()
 
 if (EHYMNBOARD_TEST_ROOT_CA)
     set(OTA_PUBLIC_KEY ${CMAKE_CURRENT_LIST_DIR}/certs/test/ota-signing.pub.pem)
@@ -95,6 +104,11 @@ option(EHYMNBOARD_BUILD_NETWORKS "Compile in src/secrets.h's WiFi networks" ON)
 if (EHYMNBOARD_BUILD_NETWORKS AND NOT EXISTS ${CMAKE_CURRENT_LIST_DIR}/src/secrets.h)
     message(FATAL_ERROR "No src/secrets.h: copy src/secrets.example.h and add the networks, or configure "
         "with -DEHYMNBOARD_BUILD_NETWORKS=OFF for a build that joins only the networks in each board's config")
+endif()
+
+if (EHYMNBOARD_RELEASE AND (EHYMNBOARD_TEST_ROOT_CA OR EHYMNBOARD_BUILD_NETWORKS))
+    message(FATAL_ERROR "A release (EHYMNBOARD_RELEASE) has neither the test CA nor the build's networks in "
+        "it: configure with -DEHYMNBOARD_TEST_ROOT_CA=OFF -DEHYMNBOARD_BUILD_NETWORKS=OFF")
 endif()
 
 # The image scripts' signing and sealing need pycryptodome, a uv dev dependency: use
@@ -284,23 +298,34 @@ function(ehymnboard_firmware_common target)
     )
 endfunction()
 
-# The OTA images of a build, for `slot` (a or b): its binary signed
-# (${target}_ota_image.bin), and that sealed for boards from before signing
-# (${target}_ota_bridge_image.bin). Only with a signing key.
+# The OTA images of a build, for `slot` (a or b): its binary (${target}.bin),
+# that signed (${target}_ota_image.bin), and that sealed for boards from
+# before signing (${target}_ota_bridge_image.bin, not in a release). Only the
+# binary without a signing key: release.yml signs a release's elsewhere
+# (cmake/ota_image.py `release`).
 function(ehymnboard_ota_image target slot)
+    set(plain ${CMAKE_CURRENT_BINARY_DIR}/${target}.bin)
     if (NOT EHYMNBOARD_OTA_SIGNING_KEY)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${target}> ${plain})
         return()
     endif()
-    set(plain ${CMAKE_CURRENT_BINARY_DIR}/${target}.bin)
     set(signed ${CMAKE_CURRENT_BINARY_DIR}/${target}_ota_image.bin)
     set(bridge ${CMAKE_CURRENT_BINARY_DIR}/${target}_ota_bridge_image.bin)
+    if (EHYMNBOARD_OTA_AES_KEY)
+        set(seal COMMAND ${Python_EXECUTABLE} -I ${OTA_IMAGE_SCRIPT} seal --key ${EHYMNBOARD_OTA_AES_KEY} ${signed}
+            ${bridge})
+    else()
+        set(seal)
+        set(bridge)
+    endif()
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${target}> ${plain}
         COMMAND ${Python_EXECUTABLE} -I ${OTA_IMAGE_SCRIPT} sign --key ${EHYMNBOARD_OTA_SIGNING_KEY}
             --public-key ${OTA_PUBLIC_KEY} --slot ${slot}
             --release-file ${CMAKE_CURRENT_BINARY_DIR}/firmware_release.txt
             --version-file ${CMAKE_CURRENT_BINARY_DIR}/firmware_version.txt ${plain} ${signed}
-        COMMAND ${Python_EXECUTABLE} -I ${OTA_IMAGE_SCRIPT} seal --key ${EHYMNBOARD_OTA_AES_KEY} ${signed} ${bridge}
+        ${seal}
         BYPRODUCTS ${signed} ${bridge}
         COMMENT "Making ${target}'s OTA images")
 endfunction()
@@ -377,7 +402,14 @@ pico_add_extra_outputs(ehymnboard)
 # serves, so a real build with WiFi passphrases compiled in
 # (EHYMNBOARD_BUILD_NETWORKS) makes only the bridge bundle, whose images are
 # sealed.
-set(OTA_BUNDLE_KINDS ota_bridge)
+if (EHYMNBOARD_OTA_AES_KEY)
+    set(OTA_BUNDLE_KINDS ota_bridge)
+else()
+    # Nor leave an earlier configuration's to be uploaded by mistake
+    file(REMOVE ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_ota_bridge_bundle.bin
+        ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_ota_bridge_image.bin
+        ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_b_ota_bridge_image.bin)
+endif()
 if (EHYMNBOARD_TEST_ROOT_CA OR NOT EHYMNBOARD_BUILD_NETWORKS)
     list(APPEND OTA_BUNDLE_KINDS ota)
 else()
@@ -400,6 +432,9 @@ if (EHYMNBOARD_OTA_SIGNING_KEY)
         list(APPEND OTA_BUNDLES ${out})
     endforeach()
     add_custom_target(ehymnboard_ota_bundle ALL DEPENDS ${OTA_BUNDLES})
+else()
+    # Signed elsewhere, if at all: don't leave an earlier configuration's
+    file(REMOVE ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_ota_bundle.bin)
 endif()
 
 # The WebSocket client as the Autobahn test suite's echo client, for the
