@@ -70,7 +70,8 @@ export class BoardConsole {
    */
   async command(line: string): Promise<string> {
     if (this.#closed) {
-      throw this.#closed;
+      // Not a BoardGoneError: nothing was sent, so nothing went because of it
+      throw new Error(this.#closed.message, { cause: this.#closed });
     }
     // Anything that came before is an answer to nothing
     this.#answers.length = 0;

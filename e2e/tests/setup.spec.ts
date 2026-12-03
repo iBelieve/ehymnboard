@@ -124,7 +124,11 @@ test("a board is set up over USB from the admin page, and its panels don't chang
   // Its first boot draws the screens; from then on they must stay
   await board.nextUpdate();
   const drawn = board.emu.displays.length;
-  const reboots = board.emu.reboots;
+  // Where its output stood when it last restarted
+  let restartedAt = -1;
+  board.emu.board.on("reboot", () => {
+    restartedAt = board.emu.serial.length;
+  });
   const before = await show(board);
   // A board fresh from a build with networks has none in its config: it
   // joins the build's until it has some
@@ -174,10 +178,10 @@ test("a board is set up over USB from the admin page, and its panels don't chang
     });
 
     // It restarted with what the page wrote
-    await board.emu.until("the board to restart", () => board.emu.reboots > reboots, 30_000);
+    await board.emu.until("the board to restart", () => restartedAt >= 0, 30_000);
     // Back online after the restart (not the reconnect before it, when the
     // server closed its socket): it joined WiFi with what the page wrote
-    const restarted = board.emu.serial.lastIndexOf("eHymnboard starting");
+    const restarted = await board.emu.untilSerial("eHymnboard starting", 30_000, restartedAt);
     await board.emu.untilSerial("WS: connected", 120_000, restarted);
     expect(board.emu.serial.slice(restarted)).toContain("- Connected to SSID_1");
     expect(await show(board)).toMatchObject({

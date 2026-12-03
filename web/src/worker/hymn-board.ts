@@ -218,7 +218,8 @@ export class HymnBoard extends DurableObject<Env> {
     const redrawn = redraw && !updated;
 
     let etagStuck = false;
-    if (status.device_id) {
+    // Only for a board it knows: no counts for one removed, or made up
+    if (status.device_id && this.boardRecord(status.device_id)) {
       this.updateDevice(status.device_id, {
         saved_state_writes: status.saved_state_writes,
         last_seen: now,
@@ -400,7 +401,12 @@ export class HymnBoard extends DurableObject<Env> {
    * Hymn Boards page. Closes its socket. Whether it had a record.
    */
   deleteBoard(id: string): boolean {
-    if (!this.sql.exec("SELECT 1 FROM boards WHERE id = ?", id).toArray()[0]) {
+    // Or a board with no record that the server recorded before records
+    // kept it from doing so
+    if (
+      !this.sql.exec("SELECT 1 FROM boards WHERE id = ?", id).toArray()[0] &&
+      !this.sql.exec("SELECT 1 FROM devices WHERE id = ?", id).toArray()[0]
+    ) {
       return false;
     }
     // While its check is still known, for the ping

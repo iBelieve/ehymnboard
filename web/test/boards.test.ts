@@ -340,6 +340,14 @@ describe("Set up a board", () => {
     expect((await admin("DELETE", `/api/boards/${GONE}`, undefined, {})).status).toBe(401);
   });
 
+  test("removes a board listed without a record", async () => {
+    // One of EXTRA_DEVICE_IDS, recorded as it connected
+    expect(await connect(EXTRA)).toBe(101);
+    expect((await board(EXTRA))?.known).toBe(false);
+    expect((await admin("DELETE", `/api/boards/${EXTRA}`)).status).toBe(200);
+    expect(await board(EXTRA)).toBeUndefined();
+  });
+
   test("a board set up stays listed when its secret is reset before it's heard from", async () => {
     const UNSEEN = "0123456789ABCDEE";
     expect((await admin("POST", "/api/boards", { id: UNSEEN, name: "Spare" })).status).toBe(201);

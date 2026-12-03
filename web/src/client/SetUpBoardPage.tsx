@@ -56,26 +56,19 @@ export function SetUpBoardPage() {
   // would leave the board refused
   const current = useRef<Connected>(undefined);
   const run = useRef<Promise<unknown>>(undefined);
+  const mounted = useRef(true);
   useEffect(() => {
     current.current = board;
   }, [board]);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       void (run.current ?? Promise.resolve()).finally(() => {
         void disconnect(current.current);
       });
-    },
-    [],
-  );
-  // And ask before the tab closes mid-setup
-  useEffect(() => {
-    if (!running) {
-      return undefined;
-    }
-    const ask = (e: BeforeUnloadEvent) => e.preventDefault();
-    addEventListener("beforeunload", ask);
-    return () => removeEventListener("beforeunload", ask);
-  }, [running]);
+    };
+  }, []);
 
   if (!("serial" in navigator)) {
     return (
@@ -104,14 +97,15 @@ export function SetUpBoardPage() {
       console = new BoardConsole(port);
       const show = await console.show();
       const record = (await fetchState()).devices.find((d) => d.id === show.id && d.known);
+      if (!mounted.current) {
+        // Left the page meanwhile: let the board go
+        throw new Error("left the page");
+      }
       setBoard({ port, console, show, knownAs: record?.name });
     } catch (e) {
       await console?.close();
       void port?.close().catch(() => undefined);
-      // Closing the browser's port picker isn't an error
-      if (!(e instanceof DOMException && e.name === "NotFoundError")) {
-        setError(e instanceof Error ? e.message : String(e));
-      }
+      setError(connectError(e));
     } finally {
       setConnecting(false);
     }
@@ -133,9 +127,11 @@ export function SetUpBoardPage() {
           >
             {board ? "Connect another board" : "Connect a board"}
           </button>
-          <a className="link text-sm" href="#boards">
-            Hymn Boards
-          </a>
+          {!running && (
+            <a className="link text-sm" href="#boards">
+              Hymn Boards
+            </a>
+          )}
         </div>
         {error && <div className="text-error mt-4 text-sm">{error}</div>}
       </Section>
@@ -148,7 +144,13 @@ export function SetUpBoardPage() {
             onRun={(promise) => {
               run.current = promise;
               setRunning(true);
-              void promise.finally(() => setRunning(false));
+              // Ask before the tab closes mid-setup, even after leaving the
+              // page for another of the admin's, as the setup goes on
+              addEventListener("beforeunload", askFirst);
+              void promise.finally(() => {
+                removeEventListener("beforeunload", askFirst);
+                setRunning(false);
+              });
             }}
             onDone={(result) => {
               setDone(result);
@@ -179,6 +181,23 @@ export function SetUpBoardPage() {
       )}
     </SettingsPage>
   );
+}
+
+/** Has the browser ask before the tab closes. */
+function askFirst(e: BeforeUnloadEvent) {
+  e.preventDefault();
+}
+
+/** What to say when connecting failed, if anything. */
+function connectError(e: unknown): string | undefined {
+  if (e instanceof DOMException && e.name === "NotFoundError") {
+    // Closing the browser's port picker isn't an error
+    return undefined;
+  }
+  if (e instanceof DOMException && e.name === "InvalidStateError") {
+    return "That board's port is still open from before: unplug the board and plug it in again, or reload this page";
+  }
+  return e instanceof Error ? e.message : String(e);
 }
 
 async function disconnect(board: Pick<Connected, "port" | "console"> | undefined) {
@@ -233,6 +252,8 @@ function SetUpForm({
   onDone: (done: Done) => void;
 }) {
   const { show } = board;
+  // The board's networks, as last read: an earlier try may have changed them
+  const [networks, setNetworks] = useState(show.networks);
   const [name, setName] = useState(board.knownAs ?? "");
   const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
   const [added, setAdded] = useState<NewNetwork[]>(
@@ -261,15 +282,20 @@ function SetUpForm({
     setSteps([]);
     // What's been done, for onDone (steps is what's been rendered)
     const ran: Step[] = [];
-    async function step<T>(label: string, run: () => Promise<T>): Promise<T> {
-      const shown = (state: Step["state"]) => {
-        ran.push({ label, state });
-        setSteps((s) => [...s.filter((x) => x.label !== label), { label, state }]);
+    // `doneAs` relabels a step by its result
+    async function step<T>(
+      label: string,
+      run: () => Promise<T>,
+      doneAs: (result: T) => string = () => label,
+    ): Promise<T> {
+      const shown = (state: Step["state"], as = label) => {
+        ran.push({ label: as, state });
+        setSteps((s) => [...s.filter((x) => x.label !== label), { label: as, state }]);
       };
       shown("running");
       try {
         const result = await run();
-        shown("done");
+        shown("done", doneAs(result));
         return result;
       } catch (e) {
         shown("failed");
@@ -281,6 +307,12 @@ function SetUpForm({
     const now = await step("Reading the board", () => console.show());
     if (now.id !== show.id) {
       throw new Error("That's another board: connect it again");
+    }
+    setNetworks(now.networks);
+    if (now.networks.join("\n") !== networks.join("\n")) {
+      throw new Error(
+        "The board's networks changed since it was read (an earlier try changed them): check them above, and try again",
+      );
     }
     const changes = networkSteps(now.networks, removed, adding);
     const secret = await step("Saving the board on the server", () => setUpBoard(show.id, trimmed));
@@ -297,43 +329,44 @@ function SetUpForm({
         );
       }
     }
-    const newServer = host === now.nextServer ? undefined : host;
-    if (newServer) {
-      await step(`Changing its server to ${newServer}`, () =>
-        console.command(`server ${newServer}`),
-      );
+    if (!sameHost(host, now.nextServer)) {
+      await step(`Changing its server to ${host}`, () => console.command(`server ${host}`));
     }
     await step("Checking what it saved", async () => {
       const saved = await console.show();
       const expected = expectedNetworks(now.networks, changes);
       if (
         !saved.secret ||
-        saved.nextServer !== host ||
+        !sameHost(saved.nextServer, host) ||
         saved.networks.toSorted().join("\n") !== expected.toSorted().join("\n")
       ) {
         throw new Error("The board didn't save what it was sent: set it up again");
       }
     });
-    const restarted = await step("Restarting it", () =>
-      console.command("reboot").then(
-        () => true,
-        (e: unknown) => {
-          // It may go before its answer gets here
-          if (e instanceof BoardGoneError) {
-            return true;
-          }
-          if (e instanceof ConsoleError && e.message.includes("on trial")) {
-            return false;
-          }
-          throw e;
-        },
-      ),
+    const restarted = await step(
+      "Restarting it",
+      () =>
+        console.command("reboot").then(
+          () => true,
+          (e: unknown) => {
+            // It may go before its answer gets here
+            if (e instanceof BoardGoneError) {
+              return true;
+            }
+            if (e instanceof ConsoleError && e.message.includes("on trial")) {
+              return false;
+            }
+            throw e;
+          },
+        ),
+      (done) => (done ? "Restarting it" : "Not restarted: its new firmware is on trial"),
     );
     onDone({
       name: trimmed,
       steps: ran.filter((x) => x.state === "done"),
       restarted,
-      newServer,
+      // What it talks to after the restart, against what it talks to now
+      newServer: sameHost(host, now.server) ? undefined : host,
     });
   }
 
@@ -379,7 +412,7 @@ function SetUpForm({
 
         <fieldset className="flex flex-col gap-2">
           <legend className="mb-1 text-sm">WiFi networks</legend>
-          {show.networks.map((ssid) => (
+          {networks.map((ssid) => (
             <div key={ssid} className="flex items-center justify-between gap-2">
               <span className={removed.has(ssid) ? "line-through opacity-50" : ""}>{ssid}</span>
               <button
@@ -444,7 +477,7 @@ function SetUpForm({
             onChange={(e) => setServer(e.target.value)}
           />
         </label>
-        {host !== show.nextServer && (
+        {!sameHost(host, show.server) && (
           <p className="text-warning-content bg-warning/30 rounded-lg p-3 text-sm">
             After it restarts, the board talks to {host || "that server"} and shows its lines, not
             the ones it shows now.
@@ -459,6 +492,11 @@ function SetUpForm({
       </form>
     </Section>
   );
+}
+
+/** Whether two host names name the same host (they're case-insensitive). */
+function sameHost(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
 }
 
 /** The networks a board has after `changes`, from `current`. */

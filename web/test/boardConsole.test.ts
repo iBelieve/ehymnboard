@@ -159,6 +159,7 @@ function run(current: string[], steps: NetworkStep[]) {
   const has = [...current];
   for (const step of steps) {
     if ("remove" in step) {
+      expect(has, `no such network: ${step.remove}`).toContain(step.remove);
       expect(has.length, `never the last: ${step.remove}`).toBeGreaterThan(1);
       has.splice(has.indexOf(step.remove), 1);
     } else if (!has.includes(step.add.ssid)) {
@@ -206,17 +207,15 @@ describe("networkSteps()", () => {
       const current = pick(1).slice(0, MAX_NETWORKS);
       const remove = new Set(pick(3));
       const add = pick(5).map(n);
-      let steps: NetworkStep[];
-      try {
-        steps = networkSteps(current, remove, add);
-      } catch {
+      const after = [
+        ...new Set([...current.filter((s) => !remove.has(s)), ...add.map((a) => a.ssid)]),
+      ].toSorted();
+      // It throws only for an end with none or too many
+      if (after.length === 0 || after.length > MAX_NETWORKS) {
+        expect(() => networkSteps(current, remove, add)).toThrow();
         continue;
       }
-      expect(run(current, steps)).toEqual(
-        [
-          ...new Set([...current.filter((s) => !remove.has(s)), ...add.map((a) => a.ssid)]),
-        ].toSorted(),
-      );
+      expect(run(current, networkSteps(current, remove, add))).toEqual(after);
     }
   });
 });
