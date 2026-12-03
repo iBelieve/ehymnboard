@@ -4,19 +4,16 @@ description: >
   toolchain, warnings as errors. By default a test build: the example
   secrets, trusting the test root CA (device/certs/test) so the emulator's
   TLS server is accepted, never for real boards. With `release`, a release
-  (EHYMNBOARD_RELEASE, see device/README.md, "Releases"): signed with the key
-  in `signing-key`, with no secrets. Expects the repository checked out with
-  submodules.
+  build (EHYMNBOARD_RELEASE, see device/README.md, "Releases"): no secrets,
+  and unsigned, for cmake/ota_image.py `release` to sign in a job that runs
+  no build tools. Expects the repository checked out with submodules (and,
+  for a release, certs/ota-signing.pub.pem, which the firmware checks
+  updates with).
 
 inputs:
   release:
     description: "Build a release instead of a test build: 'true' or 'false'"
     default: "false"
-  signing-key:
-    description: >
-      For a release: the path of the release key's private half (PEM), which
-      must be certs/ota-signing.pub.pem's
-    default: ""
 
 runs:
   using: composite
@@ -87,8 +84,6 @@ runs:
       if: inputs.release == 'true'
       shell: bash
       working-directory: device
-      env:
-        SIGNING_KEY: ${{ inputs.signing-key }}
       run: >
         cmake -S . -B build -G Ninja
         -DPICO_SDK_PATH="$GITHUB_WORKSPACE/pico-sdk"
@@ -96,7 +91,6 @@ runs:
         -DEHYMNBOARD_RELEASE=ON
         -DEHYMNBOARD_TEST_ROOT_CA=OFF
         -DEHYMNBOARD_BUILD_NETWORKS=OFF
-        -DEHYMNBOARD_OTA_SIGNING_KEY="$SIGNING_KEY"
 
     - name: Build
       shell: bash
@@ -109,9 +103,12 @@ runs:
       working-directory: device
       run: test -s build/ehymnboard_ota_bundle.bin && test -s build/ehymnboard_ota_bridge_bundle.bin && test -s build/lib/pico_fota_bootloader/pico_fota_bootloader.uf2
 
-    # Only the plain bundle: no bridge bundle, sealed with no AES key
+    # Both slots' binaries and the UF2s, and nothing signed or sealed
     - name: Check the release was built
       if: inputs.release == 'true'
       shell: bash
-      working-directory: device
-      run: test -s build/ehymnboard_ota_bundle.bin && test ! -e build/ehymnboard_ota_bridge_bundle.bin
+      working-directory: device/build
+      run: >
+        test -s ehymnboard.bin && test -s ehymnboard_b.bin && test -s ehymnboard.uf2
+        && test -s ehymnboard_bootloader.uf2 && test -s firmware_version.txt && test -s firmware_release.txt
+        && test ! -e ehymnboard_ota_bundle.bin && test ! -e ehymnboard_ota_bridge_bundle.bin

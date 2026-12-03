@@ -12,7 +12,8 @@ import ota_image
 
 KEY = ECC.generate(curve="P-256")
 VERSION = "abc1234-20261203120000"
-FIRMWARE = b"\x01" * 1000 + b"firmware" + b"\x02" * 1000
+# "firmware" across the boundary between two UF2 blocks
+FIRMWARE = b"\x01" * 1020 + b"firmware" + b"\x02" * 1000
 
 
 def image(
@@ -25,7 +26,9 @@ def release(directory: Path, a: bytes | None = None, b: bytes | None = None) -> 
     bundle = ota_image.bundle(a or image(0), b or image(1))
     (directory / check_release.BUNDLE).write_bytes(bundle)
     for name in check_release.UF2S:
-        (directory / name).write_bytes(ota_image.uf2(ota_image.pages(0, FIRMWARE)))
+        # Its blocks out of order, as a UF2 may have them
+        blocks = ota_image.pages(0, FIRMWARE)
+        (directory / name).write_bytes(ota_image.uf2(blocks[::-1]))
     (directory / check_release.VERSION).write_text(VERSION + "\n")
     return directory
 
@@ -48,7 +51,11 @@ def test_a_release_passes(tmp_path: Path) -> None:
             image(1, key=ECC.generate(curve="P-256")),
             "isn't signed with the release key",
         ),
-        (image(0)[:-1] + b"\0", None, "isn't signed with the release key"),
+        (
+            image(0)[:-1] + bytes([image(0)[-1] ^ 1]),
+            None,
+            "isn't signed with the release key",
+        ),
     ],
 )
 def test_a_wrong_image_fails(
@@ -109,3 +116,33 @@ def test_main_reports_and_fails(
     assert (
         "::error::ehymnboard.uf2: holds forbidden string 1" in capsys.readouterr().out
     )
+
+
+@pytest.mark.parametrize(
+    ("uf2", "problem"),
+    [
+        (b"", "isn't whole UF2 blocks"),
+        (b"\0" * 512, "block 0 isn't a UF2 block"),
+    ],
+)
+def test_a_broken_uf2_fails(tmp_path: Path, uf2: bytes, problem: str) -> None:
+    release(tmp_path)
+    (tmp_path / "ehymnboard.uf2").write_bytes(uf2)
+    found = check_release.problems(tmp_path, KEY.public_key(), [])
+    assert found == [f"ehymnboard.uf2: {problem}"]
+
+
+def test_a_uf2_block_claiming_too_much_fails(tmp_path: Path) -> None:
+    release(tmp_path)
+    uf2 = bytearray((tmp_path / "ehymnboard.uf2").read_bytes())
+    uf2[16:20] = (477).to_bytes(4, "little")
+    (tmp_path / "ehymnboard.uf2").write_bytes(uf2)
+    found = check_release.problems(tmp_path, KEY.public_key(), [])
+    assert found == ["ehymnboard.uf2: block 0 isn't a UF2 block"]
+
+
+def test_the_raw_uf2_isnt_found_whole_by_accident() -> None:
+    # The string split across blocks: only the payload has it whole
+    uf2 = ota_image.uf2(ota_image.pages(0, FIRMWARE))
+    assert b"firmware" not in uf2
+    assert b"firmware" in check_release.uf2_payload(uf2)

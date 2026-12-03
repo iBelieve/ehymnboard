@@ -37,6 +37,9 @@ SLOTS = ("a", "b")
 
 UF2_BLOCK = 512
 UF2_HEADER = struct.Struct("<IIIIIIII")
+UF2_MAGIC = (0x0A324655, 0x9E5D5157)
+UF2_MAGIC_END = 0x0AB16F30
+UF2_MAX_PAYLOAD = 476
 
 
 def images(bundle: bytes) -> list[bytes]:
@@ -77,7 +80,10 @@ def uf2_payload(uf2: bytes) -> bytes:
     blocks = []
     for at in range(0, len(uf2), UF2_BLOCK):
         header = UF2_HEADER.unpack_from(uf2, at)
+        (end,) = struct.unpack_from("<I", uf2, at + UF2_BLOCK - 4)
         address, size = header[3], header[4]
+        if header[:2] != UF2_MAGIC or end != UF2_MAGIC_END or size > UF2_MAX_PAYLOAD:
+            raise ValueError(f"block {at // UF2_BLOCK} isn't a UF2 block")
         blocks.append((address, uf2[at + 32 : at + 32 + size]))
     return b"".join(data for _, data in sorted(blocks))
 
@@ -109,9 +115,10 @@ def bundle_problems(directory: Path, key: ECC.EccKey) -> list[str]:
     return problems
 
 
-def contents(path: Path) -> bytes:
+def contents(path: Path) -> list[bytes]:
+    """The file, and for a UF2 what it writes too."""
     data = path.read_bytes()
-    return uf2_payload(data) if path.suffix == ".uf2" else data
+    return [data, uf2_payload(data)] if path.suffix == ".uf2" else [data]
 
 
 def problems(directory: Path, key: ECC.EccKey, forbidden: list[str]) -> list[str]:
@@ -121,11 +128,15 @@ def problems(directory: Path, key: ECC.EccKey, forbidden: list[str]) -> list[str
         return [f"{name}: missing" for name in missing]
     found = bundle_problems(directory, key)
     for name in files:
-        data = contents(directory / name)
+        try:
+            data = contents(directory / name)
+        except ValueError as error:
+            found.append(f"{name}: {error}")
+            continue
         found += [
             f"{name}: holds forbidden string {n}"
             for n, secret in enumerate(forbidden, 1)
-            if secret.encode() in data
+            if any(secret.encode() in blob for blob in data)
         ]
     return found
 
