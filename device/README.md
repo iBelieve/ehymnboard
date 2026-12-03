@@ -161,7 +161,11 @@ neither image): the board reports that screen as never drawn (`-` in `shown`),
 so its next update is a full one, and doesn't try again until the server
 sends a state message (the lines change, or the socket reconnects) or a
 redraw. Trying again on a timer could make a panel whose BUSY can't be read
-flash, cut short, over and over during a service.
+flash, cut short, over and over during a service. A panel whose BUSY stays
+high (a stuck controller: more than 1 s after a reset, or 30 s into an
+update) counts as one that didn't draw too. The board used to reboot for it,
+which left it rebooting every round: redrawing the screens before the stuck
+one each time, and never reaching the screens after it.
 
 The upgrade request carries the same query string as every other request
 (`device_id`, `saved_state_writes`, `watchdog_caused_reboot`,

@@ -19,6 +19,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { RAM_BYTES, REFRESH_MS } from "../src/epaper.ts";
+import { testImage } from "../src/emulator.ts";
 import { assertNoPanelFaults, boot, count, waitForFirstImages } from "./helpers.ts";
 
 // What Waveshare's own driver sends for one full update: init() then
@@ -66,18 +67,6 @@ test("each screen gets exactly the full update sequence Waveshare documents", ()
   );
 });
 
-test("a panel stuck busy makes the firmware give up after 30 s and reboot", () => {
-  const emu = boot();
-  emu.board.panels[1].stuckBusy = true;
-  const at = emu.waitForSerial("Timeout waiting for busy pin to go low", 90_000);
-  const before = emu.displays.map((d) => d.screen);
-  assert.deepEqual(before, [1], "screen 1 refreshed before screen 2 hung");
-  // The serial output can arrive before the firmware gets to the power pin.
-  emu.waitFor("the stuck panel to be switched off", () => !emu.board.panels[1].powered, 1_000);
-  emu.waitFor("a watchdog reset", () => emu.reboots >= 1, 60_000);
-  emu.waitForSerial("Rebooted due to watchdog timeout!", 15_000, at);
-});
-
 /** The last `shown` message the board sent. */
 function lastShown(emu: ReturnType<typeof boot>) {
   return emu.server.sockets
@@ -85,6 +74,29 @@ function lastShown(emu: ReturnType<typeof boot>) {
     ?.received.filter((m) => m.startsWith("shown "))
     .at(-1);
 }
+
+test("a panel stuck busy counts as one that didn't draw, without a reboot, and the other screens still update", () => {
+  const emu = boot();
+  const at = waitForFirstImages(emu);
+  const before = emu.displays.length;
+  emu.board.panels[1].stuckBusy = true;
+  // All three change: the board used to reboot on screen 2 every round,
+  // redrawing screen 1 each time and never reaching screen 3
+  for (const screen of [1, 2, 3]) {
+    emu.server.images.set(screen, { etag: `stuck-${screen}`, body: testImage(screen, 2) });
+  }
+  emu.server.pushState();
+  emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, at);
+  emu.waitFor("the shown message", () => lastShown(emu) === "shown stuck-1 - stuck-3", 30_000);
+  emu.run(120_000);
+  assert.deepEqual(
+    emu.displays.slice(before).map((d) => d.screen),
+    [1, 3],
+  );
+  assert.equal(count(emu, "BUSY stayed high for 1000 ms: the panel is stuck"), 2);
+  assert.equal(emu.reboots, 0);
+  assertNoPanelFaults(emu);
+});
 
 test("BUSY rising a moment after an update starts isn't taken for the end of it", () => {
   // Ten times the usual: later than the 1 ms GxEPD2 allows, and BUSY read

@@ -79,7 +79,16 @@ enum class Drawn : uint8_t
 // `old` doesn't unpack) with a full one. Sets `partial` to how it was drawn.
 static PanelUpdate draw_once(Waveshare13K &screen, const std::vector<uint8_t> *old, bool &partial)
 {
-    screen.init();
+    // Each go takes as long as a full update, or a stuck panel's timeouts,
+    // after a download that may have been slow: a watchdog reset between a
+    // draw and its save would leave the board wrong about what it shows
+    long_watchdog_update();
+    partial = false;
+    if (!screen.init())
+    {
+        screen.shutdown();
+        return PanelUpdate::NO_RESPONSE;
+    }
     auto result = old != nullptr ? screen.displayPartial(*old, image_buffer) : PanelUpdate::NO_OLD_IMAGE;
     partial = result == PanelUpdate::DRAWN;
     if (result == PanelUpdate::NO_OLD_IMAGE)
@@ -101,8 +110,6 @@ static Drawn draw(int screen_id, Waveshare13K &screen, const std::vector<uint8_t
         return partial ? Drawn::PARTIAL : Drawn::FULL;
     }
     printf("Screen %d didn't draw its image, trying again with a full update\n", screen_id);
-    // The second go takes as long as a full update again
-    long_watchdog_update();
     sleep_ms(PANEL_RETRY_DELAY_MS);
     if (draw_once(screen, nullptr, partial) == PanelUpdate::DRAWN)
     {
