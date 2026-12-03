@@ -81,19 +81,24 @@ async function plugIn(page: Page, board: Board, act: () => Promise<void>) {
       .evaluate((t) => window.dispatchEvent(new CustomEvent("fake-serial", { detail: t })), text)
       .catch(() => undefined);
   });
-  let finished = false;
-  const running = board.emu.until(
-    "the page to finish",
-    () => {
+  const run = { finished: false };
+  // In short slices, letting the page's calls in between: while the board
+  // has no connection open, one long run would take the event loop
+  const running = (async () => {
+    const end = board.emu.simMs + 60 * 60_000;
+    while (!run.finished) {
+      if (board.emu.simMs > end) {
+        throw new Error("the page took an hour of the board's time");
+      }
       type();
-      return finished;
-    },
-    60 * 60_000,
-  );
+      await board.emu.runFor(200);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  })();
   try {
     await act();
   } finally {
-    finished = true;
+    run.finished = true;
     await running;
   }
 }
@@ -155,6 +160,7 @@ test("a board is set up over USB from the admin page, and its panels don't chang
       await page.getByRole("button", { name: "Set it up" }).click();
       await expect(page.getByText("Chapel Board is set up")).toBeVisible({ timeout: 60_000 });
       for (const step of [
+        "Reading the board",
         "Saving the board on the server",
         "Writing its secret",
         "Adding the network SSID_1",
@@ -169,7 +175,11 @@ test("a board is set up over USB from the admin page, and its panels don't chang
 
     // It restarted with what the page wrote
     await board.emu.until("the board to restart", () => board.emu.reboots > reboots, 30_000);
-    await board.untilSerial("WS: connected", 120_000);
+    // Back online after the restart (not the reconnect before it, when the
+    // server closed its socket): it joined WiFi with what the page wrote
+    const restarted = board.emu.serial.lastIndexOf("eHymnboard starting");
+    await board.emu.untilSerial("WS: connected", 120_000, restarted);
+    expect(board.emu.serial.slice(restarted)).toContain("- Connected to SSID_1");
     expect(await show(board)).toMatchObject({
       id: board.id,
       networks: ["SSID_1", 'Church "Guest"'],

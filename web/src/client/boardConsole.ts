@@ -22,6 +22,9 @@ export type SerialStreams = {
 /** A command the board refused: its "#err" reason. */
 export class ConsoleError extends Error {}
 
+/** The board's port closed: unplugged, or restarting. */
+export class BoardGoneError extends Error {}
+
 /** How long a command may take: a real board answers in milliseconds. */
 const COMMAND_TIMEOUT_MS = 15_000;
 
@@ -53,18 +56,32 @@ export class BoardConsole {
     this.#reader = port.readable.getReader();
     this.#writer = port.writable.getWriter();
     this.#timeoutMs = timeoutMs;
+    // These reject as the port goes, which the reads and writes report
+    this.#reader.closed.catch(() => undefined);
+    this.#writer.closed.catch(() => undefined);
     void this.#read();
   }
 
   /**
    * Sends a command and answers what follows its "#ok" (or throws a
-   * ConsoleError with its "#err" reason).
+   * ConsoleError with its "#err" reason). A command the board doesn't answer
+   * in time leaves the console unusable: its answer could still come, and be
+   * taken for the next command's.
    */
   async command(line: string): Promise<string> {
+    if (this.#closed) {
+      throw this.#closed;
+    }
     // Anything that came before is an answer to nothing
     this.#answers.length = 0;
-    await this.#writer.write(new TextEncoder().encode(`${line}\n`));
-    const answer = await this.#nextAnswer(line.split(" ")[0] ?? line);
+    const name = line.split(" ")[0] ?? line;
+    const deadline = Date.now() + this.#timeoutMs;
+    // A board that stopped reading never takes the write
+    const written = this.#writer.write(new TextEncoder().encode(`${line}\n`));
+    // Unless the deadline passes first, then it fails, with the abort
+    written.catch(() => undefined);
+    await this.#before(deadline, name, written);
+    const answer = await this.#nextAnswer(name, deadline);
     if (answer.startsWith("#err")) {
       throw new ConsoleError(answer.slice("#err".length).trim());
     }
@@ -81,7 +98,8 @@ export class BoardConsole {
     this.#closed ??= new Error("The board's serial port was closed");
     await this.#reader.cancel().catch(() => undefined);
     this.#reader.releaseLock();
-    await this.#writer.close().catch(() => undefined);
+    // Not awaited, nor close(): either waits for a write the board never took
+    void this.#writer.abort().catch(() => undefined);
     this.#writer.releaseLock();
   }
 
@@ -95,9 +113,9 @@ export class BoardConsole {
         }
         this.#take(decoder.decode(value, { stream: true }));
       }
-      this.#closed ??= new Error("The board went away (unplugged, or restarting)");
+      this.#closed ??= new BoardGoneError("The board went away (unplugged, or restarting)");
     } catch (error) {
-      this.#closed ??= new Error("The board went away (unplugged, or restarting)", {
+      this.#closed ??= new BoardGoneError("The board went away (unplugged, or restarting)", {
         cause: error,
       });
     }
@@ -117,8 +135,30 @@ export class BoardConsole {
     }
   }
 
-  async #nextAnswer(command: string): Promise<string> {
-    const deadline = Date.now() + this.#timeoutMs;
+  /** The console, stopped, for a command the board didn't answer in time. */
+  #stopped(command: string): Error {
+    this.#closed ??= new Error(
+      `The board didn't answer \`${command}\`: connect it again, and try again`,
+    );
+    return this.#closed;
+  }
+
+  /** `promise`, unless the deadline passes first. */
+  async #before<T>(deadline: number, command: string, promise: Promise<T>): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(this.#stopped(command)), deadline - Date.now());
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async #nextAnswer(command: string, deadline: number): Promise<string> {
     for (;;) {
       const answer = this.#answers.shift();
       if (answer !== undefined) {
@@ -129,7 +169,7 @@ export class BoardConsole {
       }
       const left = deadline - Date.now();
       if (left <= 0) {
-        throw new Error(`The board didn't answer \`${command}\``);
+        throw this.#stopped(command);
       }
       let timer: ReturnType<typeof setTimeout> | undefined;
       await new Promise<void>((resolve) => {
@@ -172,4 +212,112 @@ export function parseShow(json: string): BoardShow {
     networks: networks.map(String),
     secret,
   };
+}
+
+/** The most networks a board keeps (device_config.h's MAX_NETWORKS). */
+export const MAX_NETWORKS = 4;
+
+/** A network to add, or whose passphrase to change. */
+export type NewNetwork = { ssid: string; passphrase: string };
+
+/** A change to a board's networks, as one console command. */
+export type NetworkStep = { add: NewNetwork } | { remove: string };
+
+// The rules device_config.cpp checks, so the page can refuse before it
+// changes anything
+
+/** Why a board won't take this SSID, if it won't: 1 to 32 bytes of text. */
+export function ssidError(ssid: string): string | undefined {
+  const bytes = new TextEncoder().encode(ssid).length;
+  if (bytes < 1 || bytes > 32) {
+    return `A network name is 1 to 32 bytes: ${JSON.stringify(ssid)} isn't`;
+  }
+  return typeable(ssid) ? undefined : `${JSON.stringify(ssid)} has a character a board can't take`;
+}
+
+/**
+ * Why a board won't take this passphrase, if it won't: 8 to 63 printable
+ * ASCII characters, or a 64-digit hex key. Boards don't join open networks.
+ */
+export function passphraseError(ssid: string, passphrase: string): string | undefined {
+  if (passphrase === "") {
+    return `${ssid} needs its password: boards don't join open networks`;
+  }
+  if (passphrase.length === 64) {
+    return /^[0-9a-fA-F]{64}$/.test(passphrase)
+      ? undefined
+      : `${ssid}'s password is too long: 63 characters at most, or a 64-digit hex key`;
+  }
+  if (passphrase.length < 8 || passphrase.length > 63) {
+    return `${ssid}'s password is 8 to 63 characters`;
+  }
+  return /^[\x20-\x7e]+$/.test(passphrase)
+    ? undefined
+    : `${ssid}'s password has a character a board can't take (letters, digits, spaces and ASCII punctuation only)`;
+}
+
+/** Why a board won't take this server, if it won't: a host name with a dot. */
+export function hostError(host: string): string | undefined {
+  const labels = host.split(".");
+  const fine =
+    host.length <= 253 &&
+    labels.length > 1 &&
+    labels.every((label) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label));
+  return fine ? undefined : "A server is a host name, like hymnboard.sonrise.io";
+}
+
+/**
+ * The networks a board ends up with: those it has (`current`), less those
+ * to remove, with those to add. Adding one it has changes its passphrase.
+ */
+export function networksAfter(
+  current: readonly string[],
+  remove: ReadonlySet<string>,
+  add: readonly NewNetwork[],
+): string[] {
+  const added = add.map((n) => n.ssid);
+  return [...new Set([...current.filter((ssid) => !remove.has(ssid)), ...added])];
+}
+
+/**
+ * The commands that take a board from its networks (`current`) to
+ * networksAfter()'s, in an order it takes: removes first, to make room,
+ * but never its last network before another is in. A network both removed
+ * and added is only added (a new passphrase). Throws if it would end with
+ * none, or more than it keeps.
+ */
+export function networkSteps(
+  current: readonly string[],
+  remove: ReadonlySet<string>,
+  add: readonly NewNetwork[],
+): NetworkStep[] {
+  const after = networksAfter(current, remove, add);
+  if (after.length === 0) {
+    throw new Error("A board needs at least one WiFi network");
+  }
+  if (after.length > MAX_NETWORKS) {
+    throw new Error(`A board keeps at most ${MAX_NETWORKS} WiFi networks: remove one`);
+  }
+  // The last passphrase given for each
+  const adds = [...new Map(add.map((n) => [n.ssid, n])).values()];
+  const removes = current.filter((ssid) => !after.includes(ssid));
+  const has = [...current];
+  const steps: NetworkStep[] = [];
+  while (removes.length > 0 || adds.length > 0) {
+    const ssid = removes[0];
+    if (ssid !== undefined && (has.length > 1 || adds.length === 0)) {
+      removes.shift();
+      steps.push({ remove: ssid });
+      has.splice(has.indexOf(ssid), 1);
+      continue;
+    }
+    const network = adds.shift();
+    if (network) {
+      steps.push({ add: network });
+      if (!has.includes(network.ssid)) {
+        has.push(network.ssid);
+      }
+    }
+  }
+  return steps;
 }

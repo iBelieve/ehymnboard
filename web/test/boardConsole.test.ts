@@ -4,6 +4,13 @@
 import { describe, expect, test } from "vitest";
 import {
   BoardConsole,
+  BoardGoneError,
+  hostError,
+  MAX_NETWORKS,
+  type NetworkStep,
+  networkSteps,
+  passphraseError,
+  ssidError,
   ConsoleError,
   parseShow,
   quoted,
@@ -44,7 +51,7 @@ function fakeBoard(answer: (line: string) => string | undefined) {
         }
       }
     }
-  })();
+  })().catch(() => undefined); // The page let the port go
   return {
     port: { readable: fromBoard.readable, writable: toBoard.writable },
     sent,
@@ -89,10 +96,26 @@ describe("a command", () => {
     expect(await console.command("secret")).toBe("");
   });
 
-  test("gives up on a board that doesn't answer", async () => {
-    const board = fakeBoard(() => undefined);
+  test("gives up on a board that doesn't answer, and takes no more commands", async () => {
+    // Its answer could still come, and be taken for the next command's
+    let late: (() => void) | undefined;
+    const board = fakeBoard((line) => {
+      late = () => void board.write(`#ok ${line}\n`);
+      return undefined;
+    });
     const console = new BoardConsole(board.port, 50);
     await expect(console.command("show")).rejects.toThrow("didn't answer `show`");
+    late?.();
+    await expect(console.command("secret")).rejects.toThrow("didn't answer `show`");
+    expect(board.sent).toEqual(["show"]);
+  });
+
+  test("gives up on a board that doesn't take what's written", async () => {
+    const stuck = new WritableStream<Uint8Array>({ write: () => new Promise<void>(() => {}) });
+    const console = new BoardConsole({ readable: new ReadableStream(), writable: stuck }, 50);
+    await expect(console.command("show")).rejects.toThrow("didn't answer `show`");
+    // And lets the port go all the same
+    await console.close();
   });
 
   test("fails at once when the board goes away", async () => {
@@ -100,7 +123,7 @@ describe("a command", () => {
     const console = new BoardConsole(board.port);
     const pending = console.command("reboot");
     await board.unplug();
-    await expect(pending).rejects.toThrow("went away");
+    await expect(pending).rejects.toThrow(BoardGoneError);
   });
 });
 
@@ -127,5 +150,95 @@ test("parseShow() refuses what isn't show's JSON", () => {
     JSON.stringify({ ...SHOW, secret: "no" }),
   ]) {
     expect(() => parseShow(bad), bad).toThrow();
+  }
+});
+
+const n = (ssid: string) => ({ ssid, passphrase: "passphrase" });
+/** Runs the steps as a board would, refusing what it refuses. */
+function run(current: string[], steps: NetworkStep[]) {
+  const has = [...current];
+  for (const step of steps) {
+    if ("remove" in step) {
+      expect(has.length, `never the last: ${step.remove}`).toBeGreaterThan(1);
+      has.splice(has.indexOf(step.remove), 1);
+    } else if (!has.includes(step.add.ssid)) {
+      expect(has.length, `room for ${step.add.ssid}`).toBeLessThan(MAX_NETWORKS);
+      has.push(step.add.ssid);
+    }
+  }
+  return has.toSorted();
+}
+
+describe("networkSteps()", () => {
+  test("swaps a network on a full board: the remove makes room first", () => {
+    const steps = networkSteps(["A", "B", "C", "D"], new Set(["D"]), [n("E")]);
+    expect(steps).toEqual([{ remove: "D" }, { add: n("E") }]);
+    expect(run(["A", "B", "C", "D"], steps)).toEqual(["A", "B", "C", "E"]);
+  });
+
+  test("replaces a board's only network: the new one goes in first", () => {
+    const steps = networkSteps(["A"], new Set(["A"]), [n("B")]);
+    expect(steps).toEqual([{ add: n("B") }, { remove: "A" }]);
+    expect(run(["A"], steps)).toEqual(["B"]);
+  });
+
+  test("replaces every network of a full board", () => {
+    const old = ["A", "B", "C", "D"];
+    const steps = networkSteps(old, new Set(old), ["E", "F", "G", "H"].map(n));
+    expect(run(old, steps)).toEqual(["E", "F", "G", "H"]);
+  });
+
+  test("a network removed and added again keeps it, with the new password", () => {
+    const steps = networkSteps(["A", "B"], new Set(["A"]), [{ ssid: "A", passphrase: "new one!" }]);
+    expect(steps).toEqual([{ add: { ssid: "A", passphrase: "new one!" } }]);
+  });
+
+  test("refuses to leave a board with none, or too many", () => {
+    expect(() => networkSteps(["A"], new Set(["A"]), [])).toThrow("at least one");
+    expect(() => networkSteps(["A", "B", "C", "D"], new Set(), [n("E")])).toThrow("at most 4");
+  });
+
+  test("never leaves a board with none or too many, whatever is asked", () => {
+    const names = ["A", "B", "C", "D", "E", "F"];
+    for (let seed = 0; seed < 2000; seed++) {
+      // A small deterministic shuffle of which networks it has, drops and adds
+      const pick = (salt: number) => names.filter((_, i) => ((seed * 7 + salt) >> i) & 1);
+      const current = pick(1).slice(0, MAX_NETWORKS);
+      const remove = new Set(pick(3));
+      const add = pick(5).map(n);
+      let steps: NetworkStep[];
+      try {
+        steps = networkSteps(current, remove, add);
+      } catch {
+        continue;
+      }
+      expect(run(current, steps)).toEqual(
+        [
+          ...new Set([...current.filter((s) => !remove.has(s)), ...add.map((a) => a.ssid)]),
+        ].toSorted(),
+      );
+    }
+  });
+});
+
+test("ssidError(), passphraseError() and hostError() refuse what a board refuses", () => {
+  expect(ssidError("Church WiFi")).toBeUndefined();
+  expect(ssidError("é".repeat(16))).toBeUndefined();
+  expect(ssidError("é".repeat(17))).toMatch("32 bytes");
+  expect(ssidError("")).toMatch("32 bytes");
+  expect(ssidError("a\tb")).toMatch("character");
+
+  expect(passphraseError("X", "church12")).toBeUndefined();
+  expect(passphraseError("X", "a".repeat(63))).toBeUndefined();
+  expect(passphraseError("X", "ab".repeat(32))).toBeUndefined();
+  expect(passphraseError("X", "church1")).toMatch("8 to 63");
+  expect(passphraseError("X", "g".repeat(64))).toMatch("hex key");
+  expect(passphraseError("X", "")).toMatch("open networks");
+  expect(passphraseError("X", "café latte")).toMatch("character");
+
+  expect(hostError("hymnboard.sonrise.io")).toBeUndefined();
+  expect(hostError("a-b.example")).toBeUndefined();
+  for (const host of ["localhost", "default", "-a.example", "a-.example", "a..b", "a b.c", ""]) {
+    expect(hostError(host), host).toBeDefined();
   }
 });

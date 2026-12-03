@@ -79,8 +79,11 @@ secret in one of two ways:
   writes the secret, adds and removes WiFi networks, changes its server if
   asked, checks with `show` that the board saved it all, and restarts the
   board. The board's old secret stops working at once, and its socket is
-  closed. The panels don't change: a restart redraws nothing. If a step
-  fails after the record is saved, set the board up again.
+  closed. The panels don't change (a restart redraws nothing), unless the
+  server changes: then the board shows the new server's lines, which the
+  page warns of. The page checks everything the board would refuse before
+  it changes anything, and works out the changes from what the board has
+  when it starts, so if a step fails, set the board up again.
   `src/client/boardConsole.ts` is the page's side of the console;
   `e2e/tests/setup.spec.ts` runs the page against the real firmware.
 - Enrolling: an admin's "Let it enroll" on the Hymn Boards page (or "Reset

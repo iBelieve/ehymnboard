@@ -299,6 +299,12 @@ export class HymnBoard extends DurableObject<Env> {
 
   /** Updates what a board reported; returns how it's known, for the logs. */
   updateDevice(id: string, fields: Partial<Omit<Device, "id">>): BoardLabel {
+    // A board the server doesn't know (one removed, say) isn't recorded, so
+    // it doesn't come back on the Hymn Boards page by asking for images or
+    // firmware
+    if (!this.boardRecord(id)) {
+      return this.labelOf(id);
+    }
     // Only overwrite the fields that were given, like the Flask server did.
     const entries = Object.entries(fields).filter(
       (entry): entry is [string, string | number] =>
@@ -402,6 +408,7 @@ export class HymnBoard extends DurableObject<Env> {
     console.log(`Board removed: ${this.nameOf(id)} (${id})`);
     this.sql.exec("DELETE FROM boards WHERE id = ?", id);
     this.sql.exec("DELETE FROM devices WHERE id = ?", id);
+    this.sql.exec("DELETE FROM served_screens WHERE device_id = ?", id);
     return true;
   }
 
@@ -466,7 +473,7 @@ export class HymnBoard extends DurableObject<Env> {
   private async checkSecret(
     record: BoardRecord,
     secret: string | null | undefined,
-  ): Promise<{ refusal?: string; authenticated: boolean }> {
+  ): Promise<{ refusal?: string; authenticated: boolean; provedHash?: string }> {
     if (secret === null) {
       return { refusal: "its Authorization isn't a secret", authenticated: false };
     }
@@ -474,12 +481,12 @@ export class HymnBoard extends DurableObject<Env> {
       const hash = await hashSecret(secret);
       if (record.secret_hash !== null) {
         return sameHash(hash, record.secret_hash)
-          ? { authenticated: true }
+          ? { authenticated: true, provedHash: hash }
           : { refusal: "its secret is wrong", authenticated: false };
       }
       if (enrolling(record)) {
         return this.enroll(record, hash)
-          ? { authenticated: true }
+          ? { authenticated: true, provedHash: hash }
           : { refusal: "another secret was enrolled first", authenticated: false };
       }
       // Until an admin lets it enroll, as if it had sent none
@@ -654,12 +661,19 @@ export class HymnBoard extends DurableObject<Env> {
       return refused("Unknown device\n");
     }
     const { name } = record;
-    const { refusal, authenticated } = await this.checkSecret(
+    const { refusal, authenticated, provedHash } = await this.checkSecret(
       record,
       bearerSecret(request.headers.get("Authorization")),
     );
     if (refusal !== undefined) {
       console.log(`Refusing a socket from ${name} (${deviceId}): ${refusal}`);
+      return refused("Refused\n");
+    }
+    // Removed, or set up again, while its secret was checked (it may have
+    // enrolled the one it sent meanwhile)
+    const still = this.boardRecord(deviceId)?.secret_hash;
+    if (still === undefined || (still !== record.secret_hash && still !== provedHash)) {
+      console.log(`Refusing a socket from ${name} (${deviceId}): its record changed meanwhile`);
       return refused("Refused\n");
     }
 

@@ -327,6 +327,15 @@ describe("Set up a board", () => {
     expect((await closed).code).toBe(4000);
     expect(await board(GONE)).toBeUndefined();
     expect(await connect(GONE, secret)).toBe(403);
+    // Nor does it come back by asking for firmware or images, or booting
+    for (const path of [
+      `/device_booted?device_id=${GONE}&firmware_version=v1`,
+      `/firmware/latest?device_id=${GONE}&version=v1`,
+      `/images/1?device_id=${GONE}`,
+    ]) {
+      await exports.default.fetch(new Request(`${BASE}${path}`));
+    }
+    expect(await board(GONE)).toBeUndefined();
     expect((await admin("DELETE", `/api/boards/${GONE}`)).status).toBe(404);
     expect((await admin("DELETE", `/api/boards/${GONE}`, undefined, {})).status).toBe(401);
   });
