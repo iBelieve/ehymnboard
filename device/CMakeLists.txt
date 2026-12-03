@@ -79,7 +79,7 @@ else()
     endif()
 endif()
 
-# The image scripts' encryption needs pycryptodome, a uv dev dependency: use
+# The image scripts' signing and sealing need pycryptodome, a uv dev dependency: use
 # the uv environment (`uv sync`) when there is one
 if (NOT Python_EXECUTABLE AND EXISTS ${CMAKE_CURRENT_LIST_DIR}/.venv/bin/python)
     set(Python_EXECUTABLE ${CMAKE_CURRENT_LIST_DIR}/.venv/bin/python)
@@ -274,7 +274,8 @@ function(ehymnboard_ota_image target slot)
     set(bridge ${CMAKE_CURRENT_BINARY_DIR}/${target}_ota_bridge_image.bin)
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${target}> ${plain}
-        COMMAND ${Python_EXECUTABLE} -I ${OTA_IMAGE_SCRIPT} sign --key ${EHYMNBOARD_OTA_SIGNING_KEY} --slot ${slot}
+        COMMAND ${Python_EXECUTABLE} -I ${OTA_IMAGE_SCRIPT} sign --key ${EHYMNBOARD_OTA_SIGNING_KEY}
+            --public-key ${OTA_PUBLIC_KEY} --slot ${slot}
             --release-file ${CMAKE_CURRENT_BINARY_DIR}/firmware_release.txt
             --version-file ${CMAKE_CURRENT_BINARY_DIR}/firmware_version.txt ${plain} ${signed}
         COMMAND ${Python_EXECUTABLE} -I ${OTA_IMAGE_SCRIPT} seal --key ${EHYMNBOARD_OTA_AES_KEY} ${signed} ${bridge}

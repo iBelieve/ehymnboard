@@ -101,6 +101,10 @@ TEST(SignedImage, RefusesAnImageNotTheOneWanted)
     auto empty = sample();
     empty.binary_bytes = 0;
     EXPECT_EQ(check(empty, 256, WANTED), "its size doesn't match its trailer");
+    // A length that would wrap round in the board's 32-bit size_t
+    auto huge = sample();
+    huge.binary_bytes = 0xFFFFFFFF;
+    EXPECT_EQ(check(huge, 256, WANTED), "its size doesn't match its trailer");
 
     auto wanted = WANTED;
     wanted.slot = 0;

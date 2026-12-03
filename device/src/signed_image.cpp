@@ -75,7 +75,8 @@ std::optional<Trailer> decode(const uint8_t *bytes)
 
 std::string check(const Trailer &trailer, size_t image_bytes, const Wanted &wanted)
 {
-    const size_t padded = (static_cast<size_t>(trailer.binary_bytes) + PAGE_BYTES - 1) / PAGE_BYTES * PAGE_BYTES;
+    // In 64 bits, as a size_t is 32 on the board and a large length would wrap
+    const uint64_t padded = (uint64_t{trailer.binary_bytes} + PAGE_BYTES - 1) / PAGE_BYTES * PAGE_BYTES;
     if (trailer.binary_bytes == 0 || padded + TRAILER_BYTES != image_bytes)
     {
         return "its size doesn't match its trailer";

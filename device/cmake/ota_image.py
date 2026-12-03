@@ -46,11 +46,18 @@ BOOTLOADER_MAX_SIZE = 0x3000
 MARKER = 0x7FF0
 MARKER_MAGIC = 0x4C424845
 RECORDS = (0x8000, 0x9000)
+SLOT_SIZE = 0xFA000
 
 UF2_MAGIC = (0x0A324655, 0x9E5D5157)
 UF2_MAGIC_END = 0x0AB16F30
 UF2_FAMILY_ID_PRESENT = 0x00002000
 RP2040_FAMILY = 0xE48BFF56
+
+
+def fits_a_slot(image: bytes, what: str) -> bytes:
+    if len(image) > SLOT_SIZE:
+        raise ValueError(f"the {what} is {len(image)} bytes, over a slot's {SLOT_SIZE}")
+    return image
 
 
 def pad(binary: bytes) -> bytes:
@@ -69,7 +76,7 @@ def sign(
     signed = pad(binary) + fields.ljust(TRAILER - SIGNATURE, b"\0")
     signer = DSS.new(key, "deterministic-rfc6979", encoding="binary")
     signature = signer.sign(SHA256.new(signed))
-    return signed + signature
+    return fits_a_slot(signed + signature, "signed image")
 
 
 def public_key_header(key: ECC.EccKey) -> str:
@@ -89,7 +96,8 @@ def public_key_header(key: ECC.EccKey) -> str:
 def seal(binary: bytes, key: bytes) -> bytes:
     binary = pad(binary)
     trailer = b"\0" * (TRAILER - 32) + hashlib.sha256(binary).digest()
-    return AES.new(key, AES.MODE_ECB).encrypt(binary + trailer)
+    sealed = AES.new(key, AES.MODE_ECB).encrypt(binary + trailer)
+    return fits_a_slot(sealed, "sealed image")
 
 
 def bundle(image_a: bytes, image_b: bytes) -> bytes:
@@ -156,6 +164,12 @@ def main() -> None:
     sign_args.add_argument(
         "--key", required=True, type=Path, help="the private key, PEM"
     )
+    sign_args.add_argument(
+        "--public-key",
+        required=True,
+        type=Path,
+        help="the public key boards check with, PEM, which must be the key's",
+    )
     sign_args.add_argument("--slot", required=True, choices=SLOTS)
     sign_args.add_argument("--release-file", required=True, type=Path)
     sign_args.add_argument("--version-file", required=True, type=Path)
@@ -182,6 +196,8 @@ def main() -> None:
 
     if args.command == "sign":
         key = ECC.import_key(args.key.read_text())
+        if key.public_key() != ECC.import_key(args.public_key.read_text()):
+            parser.error(f"{args.key} isn't the private half of {args.public_key}")
         release = int(args.release_file.read_text())
         version = args.version_file.read_text().strip()
         image = sign(args.binary.read_bytes(), key, SLOTS[args.slot], release, version)

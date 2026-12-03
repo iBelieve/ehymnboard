@@ -1,11 +1,12 @@
 # Writes the firmware version (the short commit hash, plus "-dirty" and a
-# timestamp for uncommitted changes) to a header and a text file. Tags are
+# timestamp for uncommitted changes) and release number to a header and text
+# files. Tags are
 # left out: the repo's releases/YYYY-MM-DD tags would add a '/' and push the
 # version past the length limit. Runs on every build so the version always
 # matches the image that was built; the outputs are only touched when the
 # version changes.
 #
-# Inputs: SOURCE_DIR, OUTPUT_HEADER, OUTPUT_TEXT
+# Inputs: SOURCE_DIR, OUTPUT_HEADER, OUTPUT_TEXT, OUTPUT_RELEASE
 
 execute_process(
     COMMAND git describe --always --dirty --exclude=*
@@ -27,7 +28,6 @@ if(FIRMWARE_VERSION MATCHES "-dirty$")
     set(FIRMWARE_VERSION "${FIRMWARE_VERSION}-${BUILD_TIME}")
 endif()
 
-# Must fit in SavedState::ota_*_version (and match the server's limit)
 # The release number: when the commit was made, so a later commit's firmware
 # is a later release (signed images carry it; boards refuse older ones)
 execute_process(
@@ -42,6 +42,7 @@ if(NOT GIT_RESULT EQUAL 0 OR NOT FIRMWARE_RELEASE MATCHES "^[0-9]+$")
     set(FIRMWARE_RELEASE 0)
 endif()
 
+# Must fit in SavedState::ota_*_version (and match the server's limit)
 string(LENGTH "${FIRMWARE_VERSION}" FIRMWARE_VERSION_LENGTH)
 if(FIRMWARE_VERSION_LENGTH GREATER 47)
     message(FATAL_ERROR "Firmware version '${FIRMWARE_VERSION}' is longer than 47 characters")

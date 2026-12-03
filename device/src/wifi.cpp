@@ -29,8 +29,15 @@
 #include "long_watchdog.h"
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
-#include "secrets.h"
 #include "utils.h"
+
+// The build's networks, for a board whose config has none. A build without
+// src/secrets.h has none: it joins only the networks in the board's config.
+#if __has_include("secrets.h")
+#include "secrets.h"
+#else
+static const std::map<std::string, std::string> WIFI_SSIDS;
+#endif
 
 namespace
 {

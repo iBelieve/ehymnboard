@@ -568,6 +568,18 @@ static bool commit_check_passed()
     return false;
 }
 
+// A version whose image this boot refused (unsigned, badly signed, for the
+// other slot, older): the server would hand out the same image again, so it
+// isn't downloaded again until the server offers another version
+static std::string refused_version;
+
+static bool refuse_update(const std::string &version, const char *why)
+{
+    printf("OTA: refusing the image: %s\n", why);
+    refused_version = version;
+    return true;
+}
+
 // Asks the server for a firmware update and installs it if there is one.
 // Returns false if that failed part way (worth trying again soon).
 static bool ota_check_for_update()
@@ -594,6 +606,12 @@ static bool ota_check_for_update()
     if (version == rejected_version())
     {
         printf("OTA: server offers %s, which was rolled back before, skipping\n", version.c_str());
+        return true;
+    }
+
+    if (version == refused_version)
+    {
+        printf("OTA: server offers %s, whose image was refused, skipping\n", version.c_str());
         return true;
     }
 
@@ -627,14 +645,12 @@ static bool ota_check_for_update()
 
     if (const auto why = check_update(size, version); !why.empty())
     {
-        printf("OTA: refusing the image: %s\n", why.c_str());
-        return false;
+        return refuse_update(version, why.c_str());
     }
 
     if (!update_runs_in_its_slot())
     {
-        printf("OTA: image isn't built for slot %s, discarding it\n", update_slot() == 0 ? "A" : "B");
-        return false;
+        return refuse_update(version, update_slot() == 0 ? "it isn't built for slot A" : "it isn't built for slot B");
     }
 
     printf("OTA: downloaded and verified %u bytes, installing %s\n", (unsigned)size, version.c_str());
@@ -665,7 +681,7 @@ static bool new_offer(bool live, const std::string &offered_version)
 {
     static std::string last_offer;
     if (!live || offered_version.empty() || offered_version == FIRMWARE_VERSION || offered_version == last_offer ||
-        offered_version == rejected_version())
+        offered_version == rejected_version() || offered_version == refused_version)
     {
         return false;
     }

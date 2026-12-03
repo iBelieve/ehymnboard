@@ -8,7 +8,7 @@ Make sure you install the Raspberry Pi Pico SDK.
 
 ### WiFi Configuration
 
-Copy `secrets.example.h` to `secrets.h` and replace the example config with one or more WiFi SSID and passphrase entries. A board joins these only while it has no networks of its own (see [Board config](#board-config)).
+Copy `secrets.example.h` to `secrets.h` and replace the example config with one or more WiFi SSID and passphrase entries. A board joins these only while it has no networks of its own (see [Board config](#board-config)). The file is optional: a build without it joins only the networks in each board's config.
 
 ### Board config
 
@@ -41,11 +41,13 @@ openssl pkey -in ota-signing.key -pubout -out certs/ota-signing.pub.pem
 
 Copy `secrets.example.cmake` to `secrets.cmake` and set `EHYMNBOARD_OTA_SIGNING_KEY` to the private key's path; without it a build makes the UF2s but no OTA images. Keep the private key out of the repository, and don't lose it: boards take updates signed with no other key, so a new pair means a USB visit to every board.
 
-Each image ends in a 256-byte trailer (`src/signed_image.h`) naming the slot it was linked for, its version and its release number (the commit's timestamp), signed over the whole image. A board refuses an image that isn't signed with the release key, is for the other slot, isn't the version the server offered, or is an older release than the firmware it's running, so the server can't roll it back.
+Each image ends in a 256-byte trailer (`src/signed_image.h`) naming the slot it was linked for, its version and its release number (the commit's timestamp), signed over the whole image. A board refuses an image that isn't signed with the release key, is for the other slot, isn't the version the server offered, or is an older release than the firmware it's running, so the server can't roll it back. It doesn't download a version it refused again until it reboots, so a refused release costs one download, not one every few minutes.
 
 Boards from before signing (a0e76ad) install only images AES-encrypted with the key they were built with, `PFB_AES_KEY` in `secrets.cmake`. So the build also seals its signed images with that key into a bridge bundle, `ehymnboard_ota_bridge_bundle.bin`, which moves those boards to firmware that checks signatures. Keep `PFB_AES_KEY` as the boards in the field were built with.
 
-Signed images aren't encrypted, and anyone can download what the server serves. While `src/secrets.h` compiles WiFi passphrases in, a real build makes only the sealed bridge bundle, not the plain `ehymnboard_ota_bundle.bin`.
+Signed images aren't encrypted, and anyone can download what the server serves. So while `src/secrets.h` compiles WiFi passphrases in, a real build makes only the sealed bridge bundle, not the plain `ehymnboard_ota_bundle.bin`; a build without it makes both. Release a build without `secrets.h` only to boards whose config holds their networks: one with none couldn't get online, so it would never commit the update and would go back to its old firmware after its trial boots.
+
+The release number orders builds by their commit's time, so a board flashed over USB with a build of a later commit than the server's release refuses that release (and says so in its log) until a later one comes out.
 
 ### Compiling
 
@@ -221,7 +223,7 @@ curl -H "X-Api-Key: $HYMNBOARD_API_KEY" \
   https://hymnboard.sonrise.io/firmware
 ```
 
-Every board running a different version installs it, including boards with a newer build flashed over USB: the server pushes the new version to each connected board at once. The server sends each board the image for its other slot, and slot A's to a board on pico_fota_bootloader. A single image (`ehymnboard_fota_image_encrypted.bin`, slot A's) still uploads, for a build from before the A/B bootloader; only boards on pico_fota_bootloader get it, as boards on the A/B bootloader mustn't run such firmware. A new firmware commits itself on the first `state` message it gets over its socket. Before committing it also checks that it can make an ordinary request (`/firmware/latest`): if that fails five times, half a minute apart, it gives up its trial and reboots to be rolled back. The Hymn Boards page shows each board's firmware version and any rollback.
+Every board running a different version installs it, unless its own build is of a later commit (see [Signing](#signing)): the server pushes the new version to each connected board at once. The server sends each board the image for its other slot, and slot A's to a board on pico_fota_bootloader. A single image (`ehymnboard_fota_image_encrypted.bin`, slot A's) still uploads, for a build from before the A/B bootloader; only boards on pico_fota_bootloader get it, as boards on the A/B bootloader mustn't run such firmware. A new firmware commits itself on the first `state` message it gets over its socket. Before committing it also checks that it can make an ordinary request (`/firmware/latest`): if that fails five times, half a minute apart, it gives up its trial and reboots to be rolled back. The Hymn Boards page shows each board's firmware version and any rollback.
 
 Notes:
 

@@ -63,8 +63,8 @@ export function testImage(screen: number, version: number) {
 }
 
 /**
- * A firmware update the server offers: its version and an encrypted OTA image
- * for each slot, [A, B].
+ * A firmware update the server offers: its version and an OTA image for each
+ * slot, [A, B].
  */
 export interface FirmwareUpdate {
   version: string;

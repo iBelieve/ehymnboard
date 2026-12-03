@@ -59,6 +59,9 @@ function assertStillRunning(emu: Emulator) {
 
 const refusing = (why: string) => `OTA: refusing the image: ${why}`;
 
+const downloads = (emu: Emulator) =>
+  emu.net.requests.filter((r) => r.path === "/firmware/image").length;
+
 test("rejects an image changed after it was signed", () => {
   for (const at of [0x100, 0x40000]) {
     const image = build.imageFor(NEXT, 1);
@@ -82,6 +85,23 @@ test("rejects an image from before signing (AES encrypted)", () => {
   assertStillRunning(offer(image, refusing("it isn't signed")));
 });
 
+test("doesn't download a refused image again until another version is offered", () => {
+  const emu = offer(build.imageFor(NEXT, 0), refusing("it's for the other slot"));
+  waitForFirstImages(emu, 120_000);
+  // Past the next hourly check, and with the version pushed on the socket
+  emu.server.setFirmware({
+    version: NEXT,
+    images: [build.imageFor(NEXT, 0), build.imageFor(NEXT, 0)],
+  });
+  emu.run(61 * 60_000);
+  assert.equal(downloads(emu), 1, "the refused image only once");
+  assert.ok(count(emu, `OTA: server offers ${NEXT}, whose image was refused, skipping`) >= 1);
+
+  const later = build.nextVersion("ota3");
+  emu.server.setFirmware({ version: later, images: build.imagesFor(later) });
+  emu.waitForSerial(`OTA: updating from ${build.version} to ${later}`, 60_000);
+});
+
 test("rejects an image signed for the other slot", () => {
   assertStillRunning(offer(build.imageFor(NEXT, 0), refusing("it's for the other slot")));
 });
@@ -89,7 +109,7 @@ test("rejects an image signed for the other slot", () => {
 test("rejects an image signed for its slot but built for the other", () => {
   // Slot A's code, which the board in slot A can't run from slot B
   const image = build.imageFor(NEXT, 0, { slot: 1 });
-  assertStillRunning(offer(image, "OTA: image isn't built for slot B, discarding it"));
+  assertStillRunning(offer(image, refusing("it isn't built for slot B")));
 });
 
 test("rejects an image of another version than the server offered", () => {
