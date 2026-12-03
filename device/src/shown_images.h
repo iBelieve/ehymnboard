@@ -77,6 +77,11 @@ class ShownImages
     // turned off, so the next update of each is a full one
     void forget();
 
+    // Forgets what `screen` shows, freeing its memory: an update of it failed
+    // partway, so the panel may show neither image and its next update must
+    // be a full one
+    void forget(std::size_t screen);
+
     // How much the packed images take
     std::size_t packed_bytes() const;
 

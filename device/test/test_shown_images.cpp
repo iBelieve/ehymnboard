@@ -127,14 +127,29 @@ TEST(PixelRuns, RejectsACutShortVarint)
     EXPECT_FALSE(ok);
 }
 
+// Checks that no panel's image is known, so each one's next update is full
+static void expect_none_kept(const ShownImages &shown)
+{
+    for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
+    {
+        EXPECT_EQ(shown.for_partial(screen), nullptr) << "screen " << screen + 1;
+    }
+    EXPECT_EQ(shown.packed_bytes(), 0U);
+}
+
+// Draws every screen fully, as after a boot
+static void draw_all_fully(ShownImages &shown, const std::vector<uint8_t> &image)
+{
+    for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
+    {
+        shown.drawn(screen, image.data(), image.size(), false);
+    }
+}
+
 TEST(ShownImages, NeedsAFullUpdateFirst)
 {
     ShownImages shown;
-    for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
-    {
-        EXPECT_EQ(shown.for_partial(screen), nullptr);
-    }
-    EXPECT_EQ(shown.packed_bytes(), 0U);
+    expect_none_kept(shown);
 }
 
 TEST(ShownImages, KeepsWhatAPanelShowsForItsNextPartialUpdate)
@@ -192,15 +207,19 @@ TEST(ShownImages, DropsAnImageThatDoesntFitBesideTheOthers)
 TEST(ShownImages, ForgetsEveryPanel)
 {
     ShownImages shown;
-    const auto image = panel_with_bars(3);
-    for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
-    {
-        shown.drawn(screen, image.data(), image.size(), false);
-    }
+    draw_all_fully(shown, panel_with_bars(3));
     shown.forget();
-    for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
-    {
-        EXPECT_EQ(shown.for_partial(screen), nullptr);
-    }
-    EXPECT_EQ(shown.packed_bytes(), 0U);
+    expect_none_kept(shown);
+}
+
+TEST(ShownImages, ForgetsOnePanel)
+{
+    ShownImages shown;
+    draw_all_fully(shown, panel_with_bars(3));
+    shown.forget(1);
+    // Fatal: both are dereferenced below
+    ASSERT_NE(shown.for_partial(0), nullptr);
+    EXPECT_EQ(shown.for_partial(1), nullptr);
+    ASSERT_NE(shown.for_partial(2), nullptr);
+    EXPECT_EQ(shown.packed_bytes(), shown.for_partial(0)->size() + shown.for_partial(2)->size());
 }

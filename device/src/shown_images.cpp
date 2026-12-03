@@ -241,6 +241,11 @@ void ShownImages::forget()
     }
 }
 
+void ShownImages::forget(std::size_t screen)
+{
+    screens_.at(screen) = Shown{};
+}
+
 std::size_t ShownImages::packed_bytes() const
 {
     std::size_t bytes = 0;
