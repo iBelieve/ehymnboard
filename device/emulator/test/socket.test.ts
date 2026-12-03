@@ -339,6 +339,29 @@ test("redraws every screen with a full update when the server asks, without savi
   assert.equal(emu.serial.slice(asked).match(/Refreshing screen \d \(redraw\)/g)?.length, 3);
 });
 
+test("a redraw asked for while the screens download is done on every screen, the ones loaded before it too", () => {
+  const { emu, at } = bootLive();
+  const [socket] = emu.server.sockets;
+  emu.server.setImage(1, 2);
+  // Asked for once screen 1's new image is loaded into its panel, before the
+  // panels update: screens 2 and 3 are redrawn in the same round
+  const loaded = emu.waitForSerial("New image for screen 1", 60_000, at);
+  socket.sendText("redraw");
+  emu.waitForSerial("Refreshing screen 2 (redraw)", 10_000, loaded);
+  // Screen 1's new image wasn't the redraw, so screen 1 is redrawn after,
+  // with the same image; every one of them a full update (0xF7)
+  emu.waitFor("screen 1 redrawn", () => emu.displays.length === 7, 60_000);
+  const round = emu.displays.slice(3);
+  assert.deepEqual(
+    round.map((d) => d.screen),
+    [1, 2, 3, 1],
+  );
+  assert.ok(round.every((d) => d.updateControl === 0xf7));
+  assert.deepEqual(round[3]?.frame, round[0]?.frame);
+  emu.run(60_000);
+  assert.equal(emu.displays.length, 7, "nothing more redrawn");
+});
+
 test("a redraw whose download fails is tried again", () => {
   const { emu } = bootLive();
   const [socket] = emu.server.sockets;
