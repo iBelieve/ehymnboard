@@ -280,10 +280,6 @@ export class Board {
    */
   attachSerial(mcu: RP2040) {
     const cdc = new USBCDC(mcu.usbCtrl);
-    // USBCDC answers every OUT (host to device) poll at once with zero bytes,
-    // so TinyUSB re-arms the endpoint every 10 us and the CPU never sleeps.
-    // Nothing is ever typed at the firmware, so NAK them like a real host.
-    mcu.usbCtrl.onEndpointRead = () => {};
     cdc.onSerialData = (bytes) => {
       const text = new TextDecoder().decode(bytes);
       this.serial += text;
