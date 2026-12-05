@@ -60,7 +60,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/secrets.cmake OPTIONAL)
 option(EHYMNBOARD_RELEASE "A release build, for any board (see README.md, \"Releases\")" OFF)
 if (NOT PFB_AES_KEY AND NOT EHYMNBOARD_RELEASE)
     message(FATAL_ERROR "PFB_AES_KEY is not set: copy secrets.example.cmake to secrets.cmake and set a key")
-elseif (PFB_AES_KEY STREQUAL "CHANGEME")
+elseif (PFB_AES_KEY STREQUAL "CHANGEME" AND NOT EHYMNBOARD_RELEASE)
     message(WARNING "PFB_AES_KEY is the example key: don't install this build on a board")
 endif()
 if (PFB_AES_KEY AND NOT EHYMNBOARD_RELEASE AND (NOT PFB_AES_KEY MATCHES "^[0-9a-zA-Z]+$" OR PFB_AES_KEY MATCHES "^................................."))
@@ -83,7 +83,8 @@ else()
         message(FATAL_ERROR "No ${OTA_PUBLIC_KEY}: the release key's public half, which boards check "
             "updates with (see README.md, \"Signing\")")
     endif()
-    if (NOT EHYMNBOARD_OTA_SIGNING_KEY)
+    # A release's binaries are signed elsewhere (cmake/ota_image.py `release`)
+    if (NOT EHYMNBOARD_OTA_SIGNING_KEY AND NOT EHYMNBOARD_RELEASE)
         message(WARNING "No EHYMNBOARD_OTA_SIGNING_KEY: the build makes no OTA images, only the UF2s")
     endif()
 endif()
@@ -452,7 +453,29 @@ if (EHYMNBOARD_OTA_SIGNING_KEY)
     add_custom_target(ehymnboard_ota_bundle ALL DEPENDS ${OTA_BUNDLES})
 else()
     # Signed elsewhere, if at all: don't leave an earlier configuration's
-    file(REMOVE ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_ota_bundle.bin)
+    # bundles or images, which this one can't remake
+    file(REMOVE ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_ota_bundle.bin
+        ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_ota_image.bin ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_b_ota_image.bin
+        ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_ota_bridge_bundle.bin
+        ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_ota_bridge_image.bin
+        ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_b_ota_bridge_image.bin)
+endif()
+
+# Marks a release build's directory once both slots' binaries are built:
+# cmake/ota_image.py `release` signs only a directory with this in it, as
+# any other build's binaries may hold WiFi passphrases. Every configure
+# removes it, so a directory reconfigured as a release has it only once its
+# binaries are the release's.
+set(RELEASE_BUILD_MARKER ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_release_build.txt)
+file(REMOVE ${RELEASE_BUILD_MARKER})
+if (EHYMNBOARD_RELEASE)
+    set(release_build_text ${CMAKE_CURRENT_BINARY_DIR}/generated/release_build.txt)
+    file(WRITE ${release_build_text} "A release build (EHYMNBOARD_RELEASE): no WiFi networks or test CA in it\n")
+    add_custom_command(OUTPUT ${RELEASE_BUILD_MARKER}
+        COMMAND ${CMAKE_COMMAND} -E copy ${release_build_text} ${RELEASE_BUILD_MARKER}
+        DEPENDS ehymnboard ehymnboard_b ${release_build_text}
+        COMMENT "Marking the release build's binaries")
+    add_custom_target(ehymnboard_release_build ALL DEPENDS ${RELEASE_BUILD_MARKER})
 endif()
 
 # The WebSocket client as the Autobahn test suite's echo client, for the

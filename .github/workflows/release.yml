@@ -35,10 +35,11 @@ jobs:
     uses: ./.github/workflows/check-tls-roots.yml
 
   # The release's commit is on master, and CI passed on it: waits for CI if
-  # it's still running, as after a merge
+  # it's still running, as after a merge (up to an hour: CI's longest path,
+  # firmware then e2e then All green, may take 55 minutes)
   green:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 70
     permissions:
       checks: read
       contents: read
@@ -54,9 +55,13 @@ jobs:
             echo "::error::$SHA isn't on $MASTER: release a commit on it"
             exit 1
           fi
-          for _ in $(seq 45); do
-            conclusions="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=All%20green" \
-              --jq '[.check_runs[] | .conclusion // "pending"] | join(" ")')"
+          for _ in $(seq 60); do
+            # A failed request is asked again, not taken for CI's result
+            if ! conclusions="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=All%20green" \
+              --jq '[.check_runs[] | .conclusion // "pending"] | join(" ")')"; then
+              sleep 60
+              continue
+            fi
             case " $conclusions " in
               *" success "*) echo "All green passed on $SHA"; exit 0 ;;
               *" pending "* | "  ") sleep 60 ;;
@@ -66,7 +71,7 @@ jobs:
                 ;;
             esac
           done
-          echo "::error::CI's \"All green\" didn't finish on $SHA in 45 minutes"
+          echo "::error::CI's \"All green\" didn't finish on $SHA in an hour"
           exit 1
 
   # The firmware, unsigned, with no secrets in the job
@@ -92,7 +97,7 @@ jobs:
         run: |
           mkdir ../release
           cp ehymnboard.bin ehymnboard_b.bin ehymnboard.uf2 ehymnboard_bootloader.uf2 \
-            firmware_version.txt firmware_release.txt ../release/
+            firmware_version.txt firmware_release.txt ehymnboard_release_build.txt ../release/
 
       - uses: actions/upload-artifact@v7
         with:
@@ -141,8 +146,12 @@ jobs:
           # Refuses a key that isn't certs/ota-signing.pub.pem's private half
           uv run python -I cmake/ota_image.py release --key "$key" --public-key certs/ota-signing.pub.pem release
 
+      # And that it doesn't trust the test CA (certs/test/root.pem's name,
+      # in every build that does)
       - name: Check the release
-        run: uv run python -I ../tools/check_release.py release --public-key certs/ota-signing.pub.pem
+        run: >
+          uv run python -I ../tools/check_release.py release --public-key certs/ota-signing.pub.pem
+          --forbid "eHymnBoard Test Root CA"
 
       - name: Gather the release's files
         working-directory: device/release

@@ -12,7 +12,8 @@ bundle: both slots' OTA images in one file to upload: an 8-byte magic, each
 release: signs a release build's two binaries (ehymnboard.bin for slot A,
     ehymnboard_b.bin for B, in its build directory) and bundles them, as
     ehymnboard_ota_bundle.bin there: what release.yml does in a job of its
-    own, so the key is never on disk while the build runs.
+    own, so the key is never on disk while the build runs. Refuses a
+    directory without the release build's marker (RELEASE_BUILD_MARKER).
 public-key: a C++ header with a public key's point, for the firmware to check
     signatures with.
 bootloader-uf2: the A/B bootloader for installing over USB: flash's first
@@ -36,6 +37,9 @@ TRAILER = 256
 KEY_LENGTH = 32
 
 BUNDLE_MAGIC = b"EHBOTA2\0"
+
+# Written by a release build (EHYMNBOARD_RELEASE) once its binaries are built
+RELEASE_BUILD_MARKER = "ehymnboard_release_build.txt"
 
 # As in src/signed_image.cpp
 SIGNED_MAGIC = b"EHBSIG1\0"
@@ -203,32 +207,44 @@ def arguments() -> argparse.ArgumentParser:
     return parser
 
 
+def sign_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """`sign` and `release`: refuses a key that isn't the public key's private
+    half, a build with no release number, and for `release` a directory a
+    release build didn't write (any other's binaries may hold WiFi
+    passphrases)."""
+    key = ECC.import_key(args.key.read_text())
+    if key.public_key() != ECC.import_key(args.public_key.read_text()):
+        parser.error(f"{args.key} isn't the private half of {args.public_key}")
+    if args.command == "release":
+        if not (args.build / RELEASE_BUILD_MARKER).is_file():
+            parser.error(
+                f"{args.build} has no {RELEASE_BUILD_MARKER}: sign only a release"
+                " build's binaries (-DEHYMNBOARD_RELEASE=ON), which hold no WiFi"
+                " passphrases"
+            )
+        args.release_file = args.build / "firmware_release.txt"
+        args.version_file = args.build / "firmware_version.txt"
+    release = int(args.release_file.read_text())
+    if release == 0:
+        parser.error("no release number: is this a git checkout?")
+    version = args.version_file.read_text().strip()
+    if args.command == "sign":
+        image = sign(args.binary.read_bytes(), key, SLOTS[args.slot], release, version)
+        args.out.write_bytes(image)
+        return
+    images = [
+        sign((args.build / name).read_bytes(), key, slot, release, version)
+        for name, slot in (("ehymnboard.bin", 0), ("ehymnboard_b.bin", 1))
+    ]
+    (args.build / "ehymnboard_ota_bundle.bin").write_bytes(bundle(*images))
+
+
 def main() -> None:
     parser = arguments()
     args = parser.parse_args()
 
     if args.command in {"sign", "release"}:
-        key = ECC.import_key(args.key.read_text())
-        if key.public_key() != ECC.import_key(args.public_key.read_text()):
-            parser.error(f"{args.key} isn't the private half of {args.public_key}")
-        if args.command == "release":
-            args.release_file = args.build / "firmware_release.txt"
-            args.version_file = args.build / "firmware_version.txt"
-        release = int(args.release_file.read_text())
-        if release == 0:
-            parser.error("no release number: is this a git checkout?")
-        version = args.version_file.read_text().strip()
-        if args.command == "sign":
-            image = sign(
-                args.binary.read_bytes(), key, SLOTS[args.slot], release, version
-            )
-            args.out.write_bytes(image)
-        else:
-            images = [
-                sign((args.build / name).read_bytes(), key, slot, release, version)
-                for name, slot in (("ehymnboard.bin", 0), ("ehymnboard_b.bin", 1))
-            ]
-            (args.build / "ehymnboard_ota_bundle.bin").write_bytes(bundle(*images))
+        sign_command(parser, args)
     elif args.command == "public-key":
         args.out.write_text(public_key_header(ECC.import_key(args.key.read_text())))
     elif args.command == "seal":

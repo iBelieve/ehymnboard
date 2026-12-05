@@ -364,11 +364,13 @@ jobs:
       - name: Sign
         run: uv run python -I cmake/ota_image.py release --key "$RUNNER_TEMP/ota-signing.key" --public-key certs/ota-signing.pub.pem build
 
-      # The example's passphrases, and its AES key as the build pads it
+      # The example's passphrases, its AES key as the build pads it, and the
+      # test CA's name (certs/test/root.pem), in every build that trusts it
       - name: Check the release
         run: >
           uv run python -I ../tools/check_release.py build --public-key certs/ota-signing.pub.pem
           --forbid PASSPHRASE_1 --forbid PASSPHRASE_2 --forbid CHANGEMExxxxxxxxxxxxxxxxxxxxxxxx
+          --forbid "eHymnBoard Test Root CA"
 
   python:
     runs-on: ubuntu-latest

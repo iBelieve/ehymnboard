@@ -103,7 +103,8 @@ runs:
       working-directory: device
       run: test -s build/ehymnboard_ota_bundle.bin && test -s build/ehymnboard_ota_bridge_bundle.bin && test -s build/lib/pico_fota_bootloader/pico_fota_bootloader.uf2
 
-    # Both slots' binaries and the UF2s, and nothing signed or sealed
+    # Both slots' binaries, the UF2s and the release build's marker, and
+    # nothing signed or sealed
     - name: Check the release was built
       if: inputs.release == 'true'
       shell: bash
@@ -111,4 +112,5 @@ runs:
       run: >
         test -s ehymnboard.bin && test -s ehymnboard_b.bin && test -s ehymnboard.uf2
         && test -s ehymnboard_bootloader.uf2 && test -s firmware_version.txt && test -s firmware_release.txt
+        && test -s ehymnboard_release_build.txt
         && test ! -e ehymnboard_ota_bundle.bin && test ! -e ehymnboard_ota_bridge_bundle.bin
