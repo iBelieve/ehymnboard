@@ -403,7 +403,8 @@ export class HymnBoard extends DurableObject<Env> {
   /**
    * Forgets a board: its record and what the server knows of it, so it's
    * refused from now on (unless it's one of EXTRA_DEVICE_IDS) and leaves the
-   * Hymn Boards page. Closes its socket. Whether it had a record.
+   * Hymn Boards page. Closes its socket. Whether the server knew it: by its
+   * record, or by what it reported without one.
    */
   deleteBoard(id: string): boolean {
     // Or a board with no record that the server recorded before records
