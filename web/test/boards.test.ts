@@ -1,6 +1,7 @@
 // Board records and secrets (src/worker/boards.ts): who may open a socket,
 // enrolling a secret while an admin lets a board, "Set up a board", Reset
 // secret and Flagship's require-board-secret.
+import { env, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import {
   afterEach,
@@ -48,9 +49,14 @@ afterEach(async () => {
     await deleteFlag(REQUIRE_BOARD_SECRET_FLAG);
     flagMade = false;
   }
+  // Forgets the boards' secrets and closes their sockets, then ends the hour
+  // that opens, so each test starts as a server does: no board may enroll
   for (const id of [LEFT, RIGHT, EXTRA]) {
     await admin("POST", `/api/boards/${id}/reset-secret`);
   }
+  await runInDurableObject(env.HYMN_BOARD.getByName("main"), (_, ctx) => {
+    ctx.storage.sql.exec("UPDATE boards SET enroll_until = NULL WHERE id IN (?, ?)", LEFT, RIGHT);
+  });
   vi.restoreAllMocks();
   vi.useRealTimers();
 });

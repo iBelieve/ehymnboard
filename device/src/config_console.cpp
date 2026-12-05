@@ -28,15 +28,30 @@ namespace config_console
 using device_config::Config;
 using device_config::Refusal;
 
+static bool is_continuation(char c)
+{
+    return (static_cast<unsigned char>(c) & 0xC0U) == 0x80U;
+}
+
 // Takes back the last character: a terminal's Backspace sends one DEL for a
-// UTF-8 character of up to four bytes
+// UTF-8 character of up to four bytes. Bytes that aren't one (as a Latin-1
+// terminal sends for £ or °) go one at a time, never taking the character
+// before them along.
 static void erase_last(std::string &line)
 {
-    while (!line.empty() && (static_cast<unsigned char>(line.back()) & 0xC0U) == 0x80U)
+    size_t continuations = 0;
+    while (continuations < 3 && continuations < line.length() &&
+           is_continuation(line[line.length() - 1 - continuations]))
     {
-        line.pop_back();
+        continuations++;
     }
-    if (!line.empty())
+    const size_t lead = line.length() - continuations;
+    const bool whole = lead > 0 && (static_cast<unsigned char>(line[lead - 1]) & 0xC0U) == 0xC0U;
+    if (continuations > 0 && whole)
+    {
+        line.erase(lead - 1);
+    }
+    else if (!line.empty())
     {
         line.pop_back();
     }

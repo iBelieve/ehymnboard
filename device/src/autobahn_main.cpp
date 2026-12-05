@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <string>
 
+#include "config_store.h"
 #include "ota.h"
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
@@ -120,6 +121,10 @@ int main()
 {
     stdio_init_all();
     listener.client = &client;
+
+    // Before setup_wifi() takes console commands (console.h), so they edit
+    // the config in flash, not an empty one
+    config_load();
 
     setup_wifi();
 
