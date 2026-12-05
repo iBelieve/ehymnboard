@@ -44,6 +44,7 @@ add_executable(host_tests
     test_request_path.cpp
     test_saved_state.cpp
     test_shown_images.cpp
+    test_signed_image.cpp
     test_board_messages.cpp
     test_config_console.cpp
     test_device_config.cpp
@@ -61,6 +62,7 @@ add_executable(host_tests
     ${FIRMWARE_SRC}/request_path.cpp
     ${FIRMWARE_SRC}/saved_state.cpp
     ${FIRMWARE_SRC}/shown_images.cpp
+    ${FIRMWARE_SRC}/signed_image.cpp
     ${FIRMWARE_SRC}/ws_connection.cpp
     ${FIRMWARE_SRC}/ws_frame.cpp
     ${FIRMWARE_SRC}/ws_handshake.cpp

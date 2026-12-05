@@ -21,6 +21,7 @@
 #include <algorithm>
 
 #include "boot_control.h"
+#include "little_endian.h"
 
 namespace device_config
 {
@@ -48,24 +49,6 @@ static constexpr size_t SECRET_AT = HOST_AT + HOST_FIELD;
 static constexpr size_t CRC_AT = RECORD_BYTES - 4;
 static_assert(SECRET_AT + SECRET_BYTES <= CRC_AT);
 static_assert(SECTOR_BYTES % RECORD_BYTES == 0);
-
-static void put_u32(RecordBytes &bytes, size_t at, uint32_t value)
-{
-    for (size_t i = 0; i < 4; i++)
-    {
-        bytes[at + i] = static_cast<uint8_t>(value >> (8 * i));
-    }
-}
-
-static uint32_t get_u32(const uint8_t *bytes, size_t at)
-{
-    uint32_t value = 0;
-    for (size_t i = 0; i < 4; i++)
-    {
-        value |= static_cast<uint32_t>(bytes[at + i]) << (8 * i);
-    }
-    return value;
-}
 
 static void put_string(RecordBytes &bytes, size_t at, const std::string &value)
 {
@@ -187,11 +170,11 @@ static std::vector<Network>::iterator find_network(Config &config, const std::st
 static void encode_into(RecordBytes &bytes, const Config &config, uint32_t seq)
 {
     bytes.fill(0);
-    put_u32(bytes, MAGIC_AT, MAGIC);
+    little_endian::put_u32(bytes.data(), MAGIC_AT, MAGIC);
     bytes[FORMAT_AT] = FORMAT;
     bytes[COUNT_AT] = static_cast<uint8_t>(std::min(config.networks.size(), MAX_NETWORKS));
     bytes[FLAGS_AT] = config.secret ? FLAG_SECRET : 0;
-    put_u32(bytes, SEQ_AT, seq);
+    little_endian::put_u32(bytes.data(), SEQ_AT, seq);
     for (size_t i = 0; i < bytes[COUNT_AT]; i++)
     {
         const auto at = NETWORKS_AT + i * NETWORK_FIELD;
@@ -203,7 +186,7 @@ static void encode_into(RecordBytes &bytes, const Config &config, uint32_t seq)
     {
         std::copy(config.secret->begin(), config.secret->end(), bytes.begin() + SECRET_AT);
     }
-    put_u32(bytes, CRC_AT, boot::crc32(bytes.data(), CRC_AT));
+    little_endian::put_u32(bytes.data(), CRC_AT, boot::crc32(bytes.data(), CRC_AT));
 }
 
 RecordBytes encode(const Config &config, uint32_t seq)
@@ -226,13 +209,14 @@ static std::optional<Network> decode_network(const uint8_t *bytes, size_t at)
 
 std::optional<Decoded> decode(const uint8_t *bytes)
 {
-    if (get_u32(bytes, MAGIC_AT) != MAGIC || bytes[FORMAT_AT] < FORMAT ||
-        get_u32(bytes, CRC_AT) != boot::crc32(bytes, CRC_AT))
+    if (little_endian::get_u32(bytes, MAGIC_AT) != MAGIC || bytes[FORMAT_AT] < FORMAT ||
+        little_endian::get_u32(bytes, CRC_AT) != boot::crc32(bytes, CRC_AT))
     {
         return std::nullopt;
     }
 
-    Decoded decoded{{}, get_u32(bytes, SEQ_AT), bytes[FORMAT_AT] == FORMAT && bytes[COUNT_AT] <= MAX_NETWORKS};
+    Decoded decoded{
+        {}, little_endian::get_u32(bytes, SEQ_AT), bytes[FORMAT_AT] == FORMAT && bytes[COUNT_AT] <= MAX_NETWORKS};
     auto &config = decoded.config;
     const size_t count = std::min<size_t>(bytes[COUNT_AT], MAX_NETWORKS);
     for (size_t i = 0; i < count; i++)

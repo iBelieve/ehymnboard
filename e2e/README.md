@@ -94,10 +94,10 @@ server can't update a board by surprise.
 | `EMULATOR_VERBOSE=1`        | prints the firmware's serial output                                      |
 
 `FIRMWARE_UF2` must sit in its build directory, which also holds the A/B
-bootloader, `firmware_version.txt`, both slots' encrypted OTA images and the
-bundle the server gets. The OTA test relabels those images as a new release
-with the emulator's `OtaBuild`, so the build's key must match
-`device/secrets.cmake` (or the example key).
+bootloader, `firmware_version.txt`, both slots' signed OTA images and the
+bundle the server gets. The OTA test signs those images again as a new
+release with the emulator's `OtaBuild`, with the test signing key, so the
+firmware must be a test build (`-DEHYMNBOARD_TEST_ROOT_CA=ON`).
 
 Checks, all run in CI (`.github/workflows/ci.yml`):
 

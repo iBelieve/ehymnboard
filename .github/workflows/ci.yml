@@ -169,10 +169,12 @@ jobs:
             device/build/ehymnboard_bootloader.uf2
             device/build/ehymnboard_autobahn.uf2
             device/build/ehymnboard_autobahn.elf
-            device/build/ehymnboard_fota_image_encrypted.bin
-            device/build/ehymnboard_b_fota_image_encrypted.bin
+            device/build/ehymnboard_ota_image.bin
+            device/build/ehymnboard_b_ota_image.bin
             device/build/ehymnboard_ota_bundle.bin
+            device/build/ehymnboard_ota_bridge_bundle.bin
             device/build/firmware_version.txt
+            device/build/firmware_release.txt
             device/build/lib/pico_fota_bootloader/pico_fota_bootloader.uf2
           if-no-files-found: error
 
@@ -225,7 +227,8 @@ jobs:
         run: >
           uv run python ../tools/crap.py --coverage build-test/coverage.xml
           src/board_messages.cpp src/boot_control.cpp src/config_console.cpp src/device_config.cpp
-          src/http_headers.cpp src/request_path.cpp src/saved_state.cpp src/shown_images.cpp src/update_notes.cpp src/ws_connection.cpp
+          src/http_headers.cpp src/request_path.cpp src/saved_state.cpp src/shown_images.cpp src/signed_image.cpp src/update_notes.cpp
+          src/ws_connection.cpp
           src/ws_frame.cpp
           src/ws_handshake.cpp
 

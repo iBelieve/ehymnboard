@@ -249,8 +249,8 @@ app.get("/firmware/latest", async (c) => {
   return c.text(info.version);
 });
 
-// The image is AES encrypted with the boards' key, so it's safe to serve
-// publicly. `slot` is the A/B bootloader's slot the board installs into (see
+// Boards check the image's signature (or, before signed images, decrypt it
+// with their AES key), so it's safe to serve publicly. `slot` is the A/B bootloader's slot the board installs into (see
 // firmware.ts).
 app.get("/firmware/image", async (c) => {
   const deviceId = c.req.query("device_id");

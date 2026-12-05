@@ -38,8 +38,8 @@ test("a published release is installed over the air and reported", async ({
   board,
   request,
 }) => {
-  // The same build relabelled as a new release: an image the bootloader
-  // accepts (same key) that reports another version. (The board fixture has
+  // The same build relabelled as a new release: an image the board accepts
+  // (signed with the test key) that reports another version. (The board fixture has
   // the server offering the build's own version.)
   const build = new OtaBuild(FIRMWARE);
   const NEXT = build.nextVersion("ota2");

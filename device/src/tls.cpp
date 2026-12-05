@@ -27,6 +27,7 @@
 #include <cstring>
 
 #include "config_store.h"
+#include "hardware/sync.h"
 #include "lwip/altcp_tls.h"
 #include "mbedtls/platform.h"
 #include "mbedtls/platform_time.h"
@@ -77,22 +78,28 @@ static std::size_t heap_in_use()
 }
 
 // mbedTLS's calloc (MBEDTLS_PLATFORM_CALLOC_MACRO). It runs in lwIP's
-// context, so these counters only change there.
+// context, which is an interrupt, and in the main loop for an OTA image's
+// signature check (ota_slots.cpp), so the counters change with interrupts off.
 extern "C" void *ehymnboard_tls_calloc(std::size_t count, std::size_t size)
 {
     if (size != 0 && count > (SIZE_MAX - sizeof(AllocationHeader)) / size)
     {
+        const uint32_t interrupts = save_and_disable_interrupts();
         tls_alloc_failures++;
+        restore_interrupts(interrupts);
         return nullptr;
     }
     const std::size_t bytes = count * size;
     // NOLINTNEXTLINE(cppcoreguidelines-no-malloc,hicpp-no-malloc): mbedTLS frees through ehymnboard_tls_free
     auto *header = static_cast<AllocationHeader *>(calloc(1, sizeof(AllocationHeader) + bytes));
+    const uint32_t interrupts = save_and_disable_interrupts();
     if (header == nullptr)
     {
         tls_alloc_failures++;
+        const std::size_t in_use = tls_bytes_now;
+        restore_interrupts(interrupts);
         printf("TLS: out of memory for %u bytes (mbedTLS has %u)\n", static_cast<unsigned>(bytes),
-               static_cast<unsigned>(tls_bytes_now));
+               static_cast<unsigned>(in_use));
         return nullptr;
     }
     header->size = bytes;
@@ -105,6 +112,7 @@ extern "C" void *ehymnboard_tls_calloc(std::size_t count, std::size_t size)
         heap_bytes_peak = std::max(heap_bytes_peak, heap_in_use());
     }
     tls_bytes_peak = std::max(tls_bytes_peak, tls_bytes_now);
+    restore_interrupts(interrupts);
     return header + 1;
 }
 
@@ -115,7 +123,9 @@ extern "C" void ehymnboard_tls_free(void *ptr)
         return;
     }
     auto *header = static_cast<AllocationHeader *>(ptr) - 1;
+    const uint32_t interrupts = save_and_disable_interrupts();
     tls_bytes_now -= header->size;
+    restore_interrupts(interrupts);
     // NOLINTNEXTLINE(cppcoreguidelines-no-malloc,hicpp-no-malloc): allocated by ehymnboard_tls_calloc
     free(header);
 }

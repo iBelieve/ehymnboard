@@ -87,7 +87,7 @@ All checks below must pass; run them locally before committing.
   arm-none-eabi-gcc 15.2.Rel1 (the VS Code Pico extension installs both under
   `~/.pico-sdk`), the `lib/pico_fota_bootloader` submodule (built only for
   the emulator's test of moving boards off it), `uv sync` (the OTA image
-  encryption uses pycryptodome from the uv env) and
+  signing uses pycryptodome from the uv env) and
   `secrets.cmake` (copy `secrets.example.cmake`, as CI does)
 - clang-tidy: `uv run clang-tidy` (a uv dev dependency), config in
   `device/.clang-tidy`, all findings are errors; runs against the build's
@@ -103,7 +103,10 @@ All checks below must pass; run them locally before committing.
   the boot record logic, `src/boot_control.*`, is host tested with simulated
   power cuts) runs the firmware in place from slot A or B, so the firmware is
   linked twice (`ehymnboard` for A, `ehymnboard_b`) and a release is the
-  bundle `ehymnboard_ota_bundle.bin`. The firmware also carries the
+  bundle `ehymnboard_ota_bundle.bin`, its images signed with the release
+  key (`certs/ota-signing.pub.pem`; test builds use `certs/test/`'s), or
+  `ehymnboard_ota_bridge_bundle.bin`, sealed with the old AES key for
+  boards from before signing. The firmware also carries the
   bootloader, to replace pico_fota_bootloader on boards still on it
   (`src/bootloader_install.h`). See `device/README.md`
 - Coverage and CRAP: `uv run gcovr --root . --filter 'src/' --object-directory build-test --exclude-throw-branches --cobertura build-test/coverage.xml --fail-under-line 90`
