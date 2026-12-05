@@ -95,6 +95,8 @@ export function SetUpBoardPage() {
       port = await navigator.serial.requestPort({ filters: [{ usbVendorId: PICO_VENDOR_ID }] });
       await port.open({ baudRate: 115_200 });
       console = new BoardConsole(port);
+      // Past anything left on the board's line from before
+      await console.sync();
       const show = await console.show();
       const record = (await fetchState()).devices.find((d) => d.id === show.id && d.known);
       if (!mounted.current) {
@@ -442,6 +444,7 @@ function SetUpForm({
                 className="input input-sm min-w-0 flex-1"
                 aria-label="Network name"
                 placeholder="Network name"
+                autoComplete="off"
                 value={network.ssid}
                 onChange={(e) =>
                   setAdded((a) => a.map((n, j) => (j === i ? { ...n, ssid: e.target.value } : n)))
@@ -452,7 +455,9 @@ function SetUpForm({
                 aria-label="Password"
                 placeholder="Password"
                 type="password"
-                autoComplete="off"
+                // Not the admin's sign-in: browsers ignore "off" on a
+                // password, and would offer or fill that
+                autoComplete="new-password"
                 value={network.passphrase}
                 onChange={(e) =>
                   setAdded((a) =>

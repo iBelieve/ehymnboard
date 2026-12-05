@@ -69,24 +69,39 @@ export class BoardConsole {
    * taken for the next command's.
    */
   async command(line: string): Promise<string> {
+    const answer = await this.#exchange(`${line}\n`, `\`${line.split(" ")[0] ?? line}\``);
+    if (answer.startsWith("#err")) {
+      throw new ConsoleError(answer.slice("#err".length).trim());
+    }
+    return answer.slice("#ok".length).trim();
+  }
+
+  /**
+   * Ends whatever line the board holds, so the next command starts a line
+   * of its own: what a write cut short, or a person at a terminal, left
+   * there would otherwise be taken for its start. With a CR, as a lone LF
+   * straight after a terminal's CR ends no line, so it would get no answer
+   * (nor does the LF after this CR). Its answer is dropped.
+   */
+  async sync(): Promise<void> {
+    await this.#exchange("\r\n", "a blank line");
+  }
+
+  /** Sends `text` (`what`, for errors) and answers the board's "#ok …" or "#err …". */
+  async #exchange(text: string, what: string): Promise<string> {
     if (this.#closed) {
       // Not a BoardGoneError: nothing was sent, so nothing went because of it
       throw new Error(this.#closed.message, { cause: this.#closed });
     }
     // Anything that came before is an answer to nothing
     this.#answers.length = 0;
-    const name = line.split(" ")[0] ?? line;
     const deadline = Date.now() + this.#timeoutMs;
     // A board that stopped reading never takes the write
-    const written = this.#writer.write(new TextEncoder().encode(`${line}\n`));
+    const written = this.#writer.write(new TextEncoder().encode(text));
     // Unless the deadline passes first, then it fails, with the abort
     written.catch(() => undefined);
-    await this.#before(deadline, name, written);
-    const answer = await this.#nextAnswer(name, deadline);
-    if (answer.startsWith("#err")) {
-      throw new ConsoleError(answer.slice("#err".length).trim());
-    }
-    return answer.slice("#ok".length).trim();
+    await this.#before(deadline, what, written);
+    return this.#nextAnswer(what, deadline);
   }
 
   /** The board and its config. */
@@ -136,11 +151,9 @@ export class BoardConsole {
     }
   }
 
-  /** The console, stopped, for a command the board didn't answer in time. */
-  #stopped(command: string): Error {
-    this.#closed ??= new Error(
-      `The board didn't answer \`${command}\`: connect it again, and try again`,
-    );
+  /** The console, stopped, for what the board didn't answer in time. */
+  #stopped(what: string): Error {
+    this.#closed ??= new Error(`The board didn't answer ${what}: connect it again, and try again`);
     return this.#closed;
   }
 
@@ -285,7 +298,7 @@ export function networksAfter(
  * networksAfter()'s, in an order it takes: removes first, to make room,
  * but never its last network before another is in. A network both removed
  * and added is only added (a new passphrase). Throws if it would end with
- * none, or more than it keeps.
+ * none, or more than it keeps, or remove one whose name `show` couldn't give.
  */
 export function networkSteps(
   current: readonly string[],
@@ -302,6 +315,14 @@ export function networkSteps(
   // The last passphrase given for each
   const adds = [...new Map(add.map((n) => [n.ssid, n])).values()];
   const removes = current.filter((ssid) => !after.includes(ssid));
+  // What `show` gave in place of bytes that aren't UTF-8 (a name typed at a
+  // terminal in another encoding): sent back, it names no network the board has
+  const unreadable = removes.find((ssid) => ssid.includes("�"));
+  if (unreadable !== undefined) {
+    throw new Error(
+      `${unreadable} can't be removed from here: its name isn't UTF-8 text. Keep it, or remove it at a serial terminal`,
+    );
+  }
   const has = [...current];
   const steps: NetworkStep[] = [];
   while (removes.length > 0 || adds.length > 0) {

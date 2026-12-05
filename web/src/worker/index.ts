@@ -123,7 +123,9 @@ app.get("/ws", async (c) => {
     return c.text("Expected a WebSocket upgrade\n", 426);
   }
   // What can't be a board's id never wakes the Durable Object
-  if (!BOARD_ID_PATTERN.test(c.req.query("device_id") ?? "")) {
+  const deviceId = c.req.query("device_id");
+  if (!BOARD_ID_PATTERN.test(deviceId ?? "")) {
+    console.log(`Refusing a socket from unknown device ${deviceId}`);
     return c.text("Unknown device\n", 403);
   }
   return board(c.env).fetch(c.req.raw);
@@ -217,21 +219,28 @@ app.get("/device_booted", async (c) => {
     console.log("Warning: Ignoring device update without a device_id");
   }
   const { name } = device;
+  // Without the board's record (the update failed) there's no check to ping,
+  // rather than a warning that the record has none
+  const report = (path: "/log" | "/failure", data: string) => {
+    if (failure === undefined) {
+      ping(c, device, path, data);
+    }
+  };
 
   if (otaStatus === "updated") {
     console.log(`Device installed firmware ${otaVersion}: ${name} (${device_id})`);
-    ping(c, device, "/log", `Installed firmware ${otaVersion}`);
+    report("/log", `Installed firmware ${otaVersion}`);
   } else if (otaStatus === "rolled_back") {
     console.log(`Device rolled back firmware ${otaVersion}: ${name} (${device_id})`);
-    ping(c, device, "/failure", `Firmware ${otaVersion} failed and was rolled back`);
+    report("/failure", `Firmware ${otaVersion} failed and was rolled back`);
   } else if (watchdogCausedReboot) {
     // Installing an update (and the reboot that triggers a rollback) reboots
     // through the watchdog, which the OTA status above already reports.
     console.log(`Device reboot caused by watchdog: ${name} (${device_id})`);
-    ping(c, device, "/failure", "Watchdog caused reboot");
+    report("/failure", "Watchdog caused reboot");
   } else {
     console.log(`Device booted: ${name} (${device_id})`);
-    ping(c, device, "/log", "Device booted");
+    report("/log", "Device booted");
   }
   if (failure !== undefined) {
     throw failure;
@@ -428,6 +437,7 @@ app.post("/api/boards", requireAdmin, async (c) => {
     return c.text(`A board's name is 1 to ${MAX_BOARD_NAME} characters\n`, 400);
   }
   const secret = await board(c.env).setUpBoard(id, name);
+  console.log(`Board ${id} set up by ${c.get("viewer").email}`);
   return c.json({ secret }, 201);
 });
 
@@ -453,9 +463,14 @@ app.patch("/api/boards/:id", requireAdmin, async (c) => {
     }
     changes.healthcheck_url = url;
   }
-  if (!(await board(c.env).updateBoard(c.req.param("id"), changes))) {
+  const id = c.req.param("id");
+  if (!(await board(c.env).updateBoard(id, changes))) {
     return c.notFound();
   }
+  // Not the check's URL: anyone with it could ping the check
+  console.log(
+    `Board ${id}'s ${Object.keys(changes).join(", ")} changed by ${c.get("viewer").email}`,
+  );
   return c.json(await getState(c.env));
 });
 
@@ -465,17 +480,21 @@ app.patch("/api/boards/:id", requireAdmin, async (c) => {
  * wrong enrollment). Closes its socket, so it reconnects to enroll.
  */
 app.post("/api/boards/:id/reset-secret", requireAdmin, async (c) => {
-  if (!(await board(c.env).resetSecret(c.req.param("id")))) {
+  const id = c.req.param("id");
+  if (!(await board(c.env).resetSecret(id))) {
     return c.notFound();
   }
+  console.log(`Board ${id}'s secret reset by ${c.get("viewer").email}`);
   return c.json(await getState(c.env));
 });
 
 /** Removes a board: it's refused from now on, and leaves the Hymn Boards page. */
 app.delete("/api/boards/:id", requireAdmin, async (c) => {
-  if (!(await board(c.env).deleteBoard(c.req.param("id")))) {
+  const id = c.req.param("id");
+  if (!(await board(c.env).deleteBoard(id))) {
     return c.notFound();
   }
+  console.log(`Board ${id} removed by ${c.get("viewer").email}`);
   return c.json(await getState(c.env));
 });
 

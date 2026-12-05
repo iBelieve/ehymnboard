@@ -300,6 +300,22 @@ bool update_runs_in_its_slot()
     return boot::plausible_vectors(slot, boot::flash_at(boot::SLOT_OFFSETS[slot]));
 }
 
+void discard_update()
+{
+    if (erased_to == 0)
+    {
+        // Nothing written: the slot holds what it did
+        return;
+    }
+    // Its vector table: without one, nothing written there can run
+    const uint32_t slot = boot::SLOT_OFFSETS[update_slot()];
+    if (!flash_write_safely([slot]() { flash_range_erase(slot, boot::SECTOR_SIZE); }))
+    {
+        printf("OTA: couldn't erase the update slot\n");
+    }
+    erased_to = 0;
+}
+
 void install_update(size_t size, const std::string &version)
 {
     const uint8_t slot = update_slot();
