@@ -19,8 +19,10 @@ export const PARTIAL_REFRESH_FLAG = "partial-refresh";
 
 /**
  * A board's socket is refused unless it sends a secret (see boards.ts): its
- * own, or, if it has none yet, one to enroll. Turn it on for a board only
- * once its firmware sends one. Off, a board may connect with no secret, as
+ * own, or, if it has none yet, one to enroll while an admin lets it. Turn it
+ * on for a board only once the server has its secret (set up, or enrolled):
+ * firmware that makes its own sends one from its first boot, but until it's
+ * enrolled that counts as none. Off, a board may connect with no secret, as
  * firmware from before secrets does; never with a wrong one.
  */
 export const REQUIRE_BOARD_SECRET_FLAG = "require-board-secret";

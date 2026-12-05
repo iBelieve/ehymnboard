@@ -254,8 +254,9 @@ function SetUpForm({
   onDone: (done: Done) => void;
 }) {
   const { show } = board;
-  // Whether the server has its record, with a secret: a board makes one of
-  // its own at its first boot, so its having one says nothing
+  // Whether the server has its record (the first boards' have no secret): a
+  // board makes a secret of its own at its first boot, so its having one
+  // says nothing
   const again = board.knownAs !== undefined;
   // The board's networks, as last read: an earlier try may have changed them
   const [networks, setNetworks] = useState(show.networks);
@@ -399,7 +400,7 @@ function SetUpForm({
       >
         {again && (
           <p className="text-warning-content bg-warning/30 rounded-lg p-3 text-sm">
-            This board is set up already. Setting it up again gives it a new secret, and its old one
+            This board is set up already. Setting it up again gives it a new secret, and any it had
             stops working.
           </p>
         )}

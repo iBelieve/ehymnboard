@@ -101,42 +101,54 @@ bool config_save(const device_config::Config &new_config)
     return true;
 }
 
+// 32 random bytes, for a board's own secret. pico_rand mixes one ring
+// oscillator bit into its 128-bit state on each call, so many calls go
+// between the words kept: more than its seed at boot is behind the secret
+static device_config::Secret make_secret()
+{
+    static_assert(device_config::SECRET_BYTES % sizeof(uint64_t) == 0, "a secret is whole 64-bit words");
+    static constexpr int DRAWS_PER_WORD = 64;
+    device_config::Secret secret{};
+    for (size_t i = 0; i < secret.size(); i += sizeof(uint64_t))
+    {
+        uint64_t random = 0;
+        for (int draw = 0; draw < DRAWS_PER_WORD; draw++)
+        {
+            random = get_rand_64();
+        }
+        memcpy(&secret.at(i), &random, sizeof(random));
+    }
+    return secret;
+}
+
 void config_seed(const std::vector<device_config::Network> &build_networks)
 {
     if (!loaded_exactly)
     {
         // Saving would drop what a later firmware saved, which it needs if
         // the board goes back to it
-        printf("Config: from a later firmware, leaving it as it is\n");
+        printf("Config: holds what this firmware doesn't read (a later firmware's), leaving it as it is\n");
         return;
     }
-    device_config::Secret secret{};
-    for (size_t i = 0; i < secret.size(); i += sizeof(uint64_t))
-    {
-        const uint64_t random = get_rand_64();
-        memcpy(&secret.at(i), &random, sizeof(random));
-    }
-    const auto next = device_config::seeded(config, build_networks, secret);
-    if (!next)
-    {
-        return;
-    }
-    const bool took_networks = config.networks.empty() && !next->networks.empty();
-    const bool made_secret = !config.secret;
-    if (!config_save(*next))
-    {
-        return;
-    }
-    if (took_networks)
-    {
-        printf("Config: took the build's %u network(s)\n", static_cast<unsigned>(next->networks.size()));
-    }
-    else if (config.networks.empty() && !build_networks.empty())
+    const bool had_networks = !config.networks.empty();
+    const bool had_secret = config.secret.has_value();
+    const auto next = device_config::seeded(config, build_networks, had_secret ? *config.secret : make_secret());
+    // On every boot it happens, not just the one that saves: seeded() takes
+    // all of the build's networks or none
+    if (!had_networks && !build_networks.empty() && (!next || next->networks.empty()))
     {
         printf("Config: left the build's networks out (more than %u, or one it won't keep); joining them still\n",
                static_cast<unsigned>(device_config::MAX_NETWORKS));
     }
-    if (made_secret)
+    if (!next || !config_save(*next))
+    {
+        return;
+    }
+    if (!had_networks && !config.networks.empty())
+    {
+        printf("Config: took the build's %u network(s)\n", static_cast<unsigned>(config.networks.size()));
+    }
+    if (!had_secret)
     {
         printf("Config: made a secret\n");
     }
