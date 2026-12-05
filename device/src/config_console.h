@@ -19,8 +19,8 @@
 #pragma once
 
 // The commands a board takes over USB serial to set its config (see
-// device_config.h), one per line, from a serial terminal (or, to come, the
-// admin's "Set up a board" page):
+// device_config.h), one per line, from a serial terminal or the admin's
+// "Set up a board" page (web/src/client/SetUpBoardPage.tsx):
 //
 //   wifi add "<ssid>" "<passphrase>"   adds a network, or changes its passphrase
 //   wifi remove "<ssid>"               removes one (never the last)

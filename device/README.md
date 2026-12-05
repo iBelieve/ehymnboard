@@ -14,7 +14,7 @@ Copy `secrets.example.h` to `secrets.h` and replace the example config with one 
 
 Each board keeps its own settings in flash (`src/device_config.h`, in the sector at `0x1FE000`), so one firmware image can serve every board: up to four WiFi networks, the server's host name (the build's `EHYMNBOARD_SERVER_HOST` if none) and the board's secret. Updates and `SavedState` writes leave the sector alone, and writing it never touches the panels. A board with networks in its config joins only those; one with none joins the build's (`secrets.h`).
 
-They're set over USB serial (`src/config_console.h`), one command per line, from a serial terminal (turn on its local echo: the board doesn't echo):
+They're set over USB serial (`src/config_console.h`): usually from the admin's "Set up a board" page, which also gives the board its secret (see [web/README.md](../web/README.md#boards-and-their-secrets)), or one command per line from a serial terminal (turn on its local echo: the board doesn't echo):
 
 ```text
 wifi add "St. Paul's WiFi" "the passphrase"   adds a network, or changes its passphrase

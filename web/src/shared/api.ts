@@ -40,6 +40,9 @@ export type DeviceWithName = Device & {
   enroll_until: string | null;
 };
 
+/** Longest board name the admin takes. */
+export const MAX_BOARD_NAME = 60;
+
 /** A board as the Worker's logs and healthchecks know it. */
 export type BoardLabel = { id: string; name: string; healthcheck_url: string | null };
 
