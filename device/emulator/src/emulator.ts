@@ -346,6 +346,11 @@ export class Emulator {
     return this.board.simMs;
   }
 
+  /** Types `text` at the firmware over USB serial (see Board.typeSerial()). */
+  typeSerial(text: string) {
+    this.board.typeSerial(text);
+  }
+
   /** Runs for `ms` of simulated time. */
   run(ms: number) {
     this.#runSync(ms, () => false);

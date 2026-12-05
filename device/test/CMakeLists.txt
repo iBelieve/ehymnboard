@@ -45,6 +45,8 @@ add_executable(host_tests
     test_saved_state.cpp
     test_shown_images.cpp
     test_board_messages.cpp
+    test_config_console.cpp
+    test_device_config.cpp
     test_boot_control.cpp
     test_update_notes.cpp
     test_ws_connection.cpp
@@ -52,6 +54,8 @@ add_executable(host_tests
     test_ws_handshake.cpp
     ${FIRMWARE_SRC}/board_messages.cpp
     ${FIRMWARE_SRC}/boot_control.cpp
+    ${FIRMWARE_SRC}/config_console.cpp
+    ${FIRMWARE_SRC}/device_config.cpp
     ${FIRMWARE_SRC}/update_notes.cpp
     ${FIRMWARE_SRC}/http_headers.cpp
     ${FIRMWARE_SRC}/request_path.cpp

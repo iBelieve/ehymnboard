@@ -27,6 +27,8 @@
 #include <cstdlib>
 #include <string>
 
+#include "config_store.h"
+#include "ota.h"
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 #include "tls.h"
@@ -48,6 +50,13 @@ static altcp_allocator_t tls = {
 };
 
 static constexpr const char *AGENT = "ehymnboard";
+
+// The console (wifi.cpp polls it while joining) asks before a reboot; this
+// build never installs updates
+bool ota_awaiting_commit()
+{
+    return false;
+}
 
 // The suite's biggest messages in sections 1-7 are 64 KiB
 static constexpr std::size_t MESSAGE_BUFFER_SIZE = 65536 + 1024;
@@ -112,6 +121,10 @@ int main()
 {
     stdio_init_all();
     listener.client = &client;
+
+    // Before setup_wifi() takes console commands (console.h), so they edit
+    // the config in flash, not an empty one
+    config_load();
 
     setup_wifi();
 

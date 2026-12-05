@@ -121,6 +121,8 @@ export interface BoardEvents {
   display: { screen: number; frame: Uint8Array; updateControl: number };
   serial: string;
   reboot: { reason: string };
+  /** A flash erase or program, as it starts */
+  flash: FlashOp;
 }
 
 type Listeners = { [K in keyof BoardEvents]: Set<(arg: BoardEvents[K]) => void> };
@@ -141,8 +143,13 @@ export class Board {
     display: new Set(),
     serial: new Set(),
     reboot: new Set(),
+    flash: new Set(),
   };
   serial = "";
+  /** The host's end of the USB serial port, while the firmware has one. */
+  #cdc?: USBCDC;
+  /** The firmware's waiting OUT (host to device) reads, by endpoint, held until there's something to send. */
+  readonly #pendingReads = new Map<number, () => void>();
   boots = 0;
   flashWrites = 0;
   /** REASON for the watchdog reset run() should do next, or 0. */
@@ -280,10 +287,21 @@ export class Board {
    */
   attachSerial(mcu: RP2040) {
     const cdc = new USBCDC(mcu.usbCtrl);
-    // USBCDC answers every OUT (host to device) poll at once with zero bytes,
-    // so TinyUSB re-arms the endpoint every 10 us and the CPU never sleeps.
-    // Nothing is ever typed at the firmware, so NAK them like a real host.
-    mcu.usbCtrl.onEndpointRead = () => {};
+    this.#cdc = cdc;
+    this.#pendingReads.clear();
+    // USBCDC answers every OUT (host to device) poll at once, with zero bytes
+    // if nothing was typed, so TinyUSB would re-arm the endpoint every 10 us
+    // and the CPU never sleep. Like a real host, NAK them (hold the read)
+    // until typeSerial() has something to send.
+    const answer = mcu.usbCtrl.onEndpointRead;
+    mcu.usbCtrl.onEndpointRead = (endpoint, size) => {
+      const read = () => answer?.(endpoint, size);
+      if (cdc.txFIFO.itemCount > 0) {
+        read();
+      } else {
+        this.#pendingReads.set(endpoint, read);
+      }
+    };
     cdc.onSerialData = (bytes) => {
       const text = new TextDecoder().decode(bytes);
       this.serial += text;
@@ -293,6 +311,31 @@ export class Board {
       this.attachSerial(mcu);
       mcu.usbCtrl.resetDevice();
     };
+  }
+
+  /**
+   * Types `text` at the firmware over USB serial, as a terminal or the
+   * admin's Web Serial page would. Lost if the firmware reboots before
+   * reading it, as on a real board.
+   */
+  typeSerial(text: string) {
+    const cdc = this.#cdc;
+    if (!cdc) {
+      throw new Error("the firmware has no USB serial port yet");
+    }
+    const bytes = new TextEncoder().encode(text);
+    if (cdc.txFIFO.itemCount + bytes.length > cdc.txFIFO.size) {
+      throw new Error(`typed ${bytes.length} bytes, more than the USB FIFO has room for`);
+    }
+    for (const byte of bytes) {
+      cdc.sendSerialByte(byte);
+    }
+    // USBCDC only answers its own OUT endpoint's read; the others stay waiting
+    const reads = [...this.#pendingReads.values()];
+    this.#pendingReads.clear();
+    for (const read of reads) {
+      read();
+    }
   }
 
   /**
@@ -361,7 +404,9 @@ export class Board {
     }
     const kind = pc === this.romErase ? "erase" : "program";
     const length = kind === "erase" ? r[1] : r[2];
-    const short = this.#cutsShort({ kind, offset: r[0], length });
+    const op: FlashOp = { kind, offset: r[0], length };
+    this.emit("flash", op);
+    const short = this.#cutsShort(op);
     const done = short ? length >> 4 : length;
     if (kind === "erase") {
       this.flash.fill(0xff, r[0], r[0] + done);

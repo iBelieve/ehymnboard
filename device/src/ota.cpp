@@ -23,6 +23,7 @@
 #include <optional>
 #include <string>
 
+#include "config_store.h"
 #include "firmware_version.h"
 #include "http_headers.h"
 #include "long_watchdog.h"
@@ -131,7 +132,7 @@ std::optional<std::string> fetch_target_version()
     const std::string path = "/firmware/latest" + ota_query();
 
     cyw43_arch_lwip_begin();
-    const auto ret = httpc_get_file_dns(SERVER_HOST, SERVER_PORT, path.c_str(), &settings, on_version_check_data,
+    const auto ret = httpc_get_file_dns(server_host(), SERVER_PORT, path.c_str(), &settings, on_version_check_data,
                                         &version_check, nullptr);
     cyw43_arch_lwip_end();
 
@@ -338,7 +339,7 @@ bool start_download(const std::string &version)
 
     cyw43_arch_lwip_begin();
     const auto ret =
-        httpc_get_file_dns(SERVER_HOST, SERVER_PORT, path.c_str(), &settings, on_download_data, &download, nullptr);
+        httpc_get_file_dns(server_host(), SERVER_PORT, path.c_str(), &settings, on_download_data, &download, nullptr);
     cyw43_arch_lwip_end();
 
     if (ret != ERR_OK)
@@ -523,6 +524,11 @@ static void ota_commit_firmware()
 static bool awaiting_commit()
 {
     return !firmware_committed && booted_after_update;
+}
+
+bool ota_awaiting_commit()
+{
+    return awaiting_commit();
 }
 
 // Whether newly installed firmware can make an https:// request (a version
