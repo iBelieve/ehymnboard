@@ -1,9 +1,19 @@
 name: Build firmware
 description: >
   Builds the device firmware (device/build) with the pinned Pico SDK and Arm
-  toolchain and the example secrets, warnings as errors, trusting the test
-  root CA (device/certs/test) so the emulator's TLS server is accepted. Never
-  a build for real boards. Expects the repository checked out with submodules.
+  toolchain, warnings as errors. By default a test build: the example
+  secrets, trusting the test root CA (device/certs/test) so the emulator's
+  TLS server is accepted, never for real boards. With `release`, a release
+  build (EHYMNBOARD_RELEASE, see device/README.md, "Releases"): no secrets,
+  and unsigned, for cmake/ota_image.py `release` to sign in a job that runs
+  no build tools. Expects the repository checked out with submodules (and,
+  for a release, certs/ota-signing.pub.pem, which the firmware checks
+  updates with).
+
+inputs:
+  release:
+    description: "Build a release instead of a test build: 'true' or 'false'"
+    default: "false"
 
 runs:
   using: composite
@@ -45,6 +55,7 @@ runs:
       run: sudo apt-get update && sudo apt-get install -y ninja-build
 
     - name: Create secrets.h and secrets.cmake
+      if: inputs.release != 'true'
       shell: bash
       working-directory: device
       run: |
@@ -60,6 +71,7 @@ runs:
       run: uv sync
 
     - name: Configure
+      if: inputs.release != 'true'
       shell: bash
       working-directory: device
       run: >
@@ -68,12 +80,37 @@ runs:
         -DWERROR=ON
         -DEHYMNBOARD_TEST_ROOT_CA=ON
 
+    - name: Configure a release
+      if: inputs.release == 'true'
+      shell: bash
+      working-directory: device
+      run: >
+        cmake -S . -B build -G Ninja
+        -DPICO_SDK_PATH="$GITHUB_WORKSPACE/pico-sdk"
+        -DWERROR=ON
+        -DEHYMNBOARD_RELEASE=ON
+        -DEHYMNBOARD_TEST_ROOT_CA=OFF
+        -DEHYMNBOARD_BUILD_NETWORKS=OFF
+
     - name: Build
       shell: bash
       working-directory: device
       run: ninja -C build
 
     - name: Check OTA image was built
+      if: inputs.release != 'true'
       shell: bash
       working-directory: device
       run: test -s build/ehymnboard_ota_bundle.bin && test -s build/ehymnboard_ota_bridge_bundle.bin && test -s build/lib/pico_fota_bootloader/pico_fota_bootloader.uf2
+
+    # Both slots' binaries, the UF2s and the release build's marker, and
+    # nothing signed or sealed
+    - name: Check the release was built
+      if: inputs.release == 'true'
+      shell: bash
+      working-directory: device/build
+      run: >
+        test -s ehymnboard.bin && test -s ehymnboard_b.bin && test -s ehymnboard.uf2
+        && test -s ehymnboard_bootloader.uf2 && test -s firmware_version.txt && test -s firmware_release.txt
+        && test -s ehymnboard_release_build.txt
+        && test ! -e ehymnboard_ota_bundle.bin && test ! -e ehymnboard_ota_bridge_bundle.bin

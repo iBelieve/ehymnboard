@@ -9,6 +9,11 @@ seal: an OTA image as boards from before signing take one: the image, then a
     the signed images makes the bridge to signing for them.
 bundle: both slots' OTA images in one file to upload: an 8-byte magic, each
     image's length (little-endian 32-bit), then the images, A first.
+release: signs a release build's two binaries (ehymnboard.bin for slot A,
+    ehymnboard_b.bin for B, in its build directory) and bundles them, as
+    ehymnboard_ota_bundle.bin there: what release.yml does in a job of its
+    own, so the key is never on disk while the build runs. Refuses a
+    directory without the release build's marker (RELEASE_BUILD_MARKER).
 public-key: a C++ header with a public key's point, for the firmware to check
     signatures with.
 bootloader-uf2: the A/B bootloader for installing over USB: flash's first
@@ -32,6 +37,9 @@ TRAILER = 256
 KEY_LENGTH = 32
 
 BUNDLE_MAGIC = b"EHBOTA2\0"
+
+# Written by a release build (EHYMNBOARD_RELEASE) once its binaries are built
+RELEASE_BUILD_MARKER = "ehymnboard_release_build.txt"
 
 # As in src/signed_image.cpp
 SIGNED_MAGIC = b"EHBSIG1\0"
@@ -157,7 +165,7 @@ def uf2(blocks: list[tuple[int, bytes]]) -> bytes:
     return bytes(out)
 
 
-def main() -> None:
+def arguments() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
     sign_args = commands.add_parser("sign")
@@ -188,22 +196,55 @@ def main() -> None:
     bundle_args.add_argument("image_a", type=Path)
     bundle_args.add_argument("image_b", type=Path)
     bundle_args.add_argument("out", type=Path)
+    release_args = commands.add_parser("release")
+    release_args.add_argument("--key", required=True, type=Path)
+    release_args.add_argument("--public-key", required=True, type=Path)
+    release_args.add_argument("build", type=Path, help="the release build's directory")
     uf2_args = commands.add_parser("bootloader-uf2")
     uf2_args.add_argument("stub", type=Path)
     uf2_args.add_argument("bootloader", type=Path)
     uf2_args.add_argument("out", type=Path)
-    args = parser.parse_args()
+    return parser
 
+
+def sign_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """`sign` and `release`: refuses a key that isn't the public key's private
+    half, a build with no release number, and for `release` a directory a
+    release build didn't write (any other's binaries may hold WiFi
+    passphrases)."""
+    key = ECC.import_key(args.key.read_text())
+    if key.public_key() != ECC.import_key(args.public_key.read_text()):
+        parser.error(f"{args.key} isn't the private half of {args.public_key}")
+    if args.command == "release":
+        if not (args.build / RELEASE_BUILD_MARKER).is_file():
+            parser.error(
+                f"{args.build} has no {RELEASE_BUILD_MARKER}: sign only a release"
+                " build's binaries (-DEHYMNBOARD_RELEASE=ON), which hold no WiFi"
+                " passphrases"
+            )
+        args.release_file = args.build / "firmware_release.txt"
+        args.version_file = args.build / "firmware_version.txt"
+    release = int(args.release_file.read_text())
+    if release == 0:
+        parser.error("no release number: is this a git checkout?")
+    version = args.version_file.read_text().strip()
     if args.command == "sign":
-        key = ECC.import_key(args.key.read_text())
-        if key.public_key() != ECC.import_key(args.public_key.read_text()):
-            parser.error(f"{args.key} isn't the private half of {args.public_key}")
-        release = int(args.release_file.read_text())
-        if release == 0:
-            parser.error("no release number: is this a git checkout?")
-        version = args.version_file.read_text().strip()
         image = sign(args.binary.read_bytes(), key, SLOTS[args.slot], release, version)
         args.out.write_bytes(image)
+        return
+    images = [
+        sign((args.build / name).read_bytes(), key, slot, release, version)
+        for name, slot in (("ehymnboard.bin", 0), ("ehymnboard_b.bin", 1))
+    ]
+    (args.build / "ehymnboard_ota_bundle.bin").write_bytes(bundle(*images))
+
+
+def main() -> None:
+    parser = arguments()
+    args = parser.parse_args()
+
+    if args.command in {"sign", "release"}:
+        sign_command(parser, args)
     elif args.command == "public-key":
         args.out.write_text(public_key_header(ECC.import_key(args.key.read_text())))
     elif args.command == "seal":

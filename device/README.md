@@ -53,6 +53,20 @@ The server serves one bundle to every board, and the two kinds don't mix: firmwa
 
 The release number orders builds by their commit's time, so a board flashed over USB with a build of a later commit than the server's release refuses that release (and says so in its log) until a later one comes out.
 
+### Releases
+
+Publishing a GitHub release runs `.github/workflows/release.yml`, which builds the firmware from the release's commit and attaches it to the release: `ehymnboard_ota_bundle.bin` (both slots' signed images, to upload to the server), `ehymnboard.uf2` and `ehymnboard_bootloader.uf2` (to flash a new board over USB), `firmware_version.txt` and `SHA256SUMS`. It releases only a commit on master that CI passed (`All green`; it waits for CI if it's still running), and only while the boards' roots verify the live server (`check-tls-roots.yml`). Keep the repository's immutable releases setting off: the files are attached after the release is published.
+
+A release is public, so it holds no secret. It's a release build (`-DEHYMNBOARD_RELEASE=ON`), which CMake refuses with the build's WiFi networks (`EHYMNBOARD_BUILD_NETWORKS`) or the test CA in it; it uses no AES key and makes no bridge bundle. The build job has no key: it builds the two slots' binaries unsigned, and a job of its own signs them (`cmake/ota_image.py release`, which refuses a directory without the marker a release build leaves, `ehymnboard_release_build.txt`), with only Python and pycryptodome running while the key is on disk. `tools/check_release.py` then checks the files before they're attached: both images signed with the release key for their slot, of the same version and release, and every file free of the strings it's told to look for (the test CA's name, for one). CI's `release-build` job does all this on every change, signed with a key made for the run, and checks that `src/secrets.h`'s passphrases aren't in the release although the file is there. Release a build without networks only to boards whose config holds theirs (see [Signing](#signing)).
+
+The release key's private half is the `OTA_SIGNING_KEY` secret of the repository's `release` environment, whose required reviewer approves each run before it can sign. To set it up, once:
+
+1. Make the key pair (see [Signing](#signing)) and commit `certs/ota-signing.pub.pem`.
+2. In the repository's Settings, Environments, make an environment named `release`, with yourself as a required reviewer.
+3. Add the secret `OTA_SIGNING_KEY` to it: the private key's PEM file, whole.
+
+A build of your own, signed on your computer, still uploads as before (see [Releasing an update](#releasing-an-update)).
+
 ### Compiling
 
 Clone with submodules (or run `git submodule update --init`), then install the Python dependencies (the build uses `pycryptodome` to sign the OTA images):
@@ -214,7 +228,7 @@ malloc or free runs.
 
 #### Releasing an update
 
-Build with the signing key (see [Signing](#signing)), then upload the OTA
+Take the OTA bundle from a GitHub release (see [Releases](#releases)), or build with the signing key (see [Signing](#signing)), then upload the OTA
 bundle (both slots' signed images, `ehymnboard_ota_bundle.bin`, or the bridge
 bundle, `ehymnboard_ota_bridge_bundle.bin`, while boards from before signing
 are in the field) and its version, with an admin's API key (from
