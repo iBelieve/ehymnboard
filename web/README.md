@@ -86,8 +86,10 @@ secret in one of two ways:
   when it starts, so if a step fails, set the board up again.
   `src/client/boardConsole.ts` is the page's side of the console;
   `e2e/tests/setup.spec.ts` runs the page against the real firmware.
-- Enrolling: an admin's "Let it enroll" on the Hymn Boards page (or "Reset
-  secret" for a board that has one; both are
+- Enrolling, for a board that made its own secret (firmware that seeds its
+  config makes one at its first boot; see
+  [device/README.md](../device/README.md#board-config)): an admin's "Let it
+  enroll" on the Hymn Boards page (or "Reset secret" for a board that has one; both are
   `POST /api/boards/<id>/reset-secret`) forgets the board's secret and closes
   its socket, and for the next hour the first secret the board sends becomes
   its own. The page shows until when, and then when it enrolled. Only then:
@@ -254,10 +256,10 @@ own store, which starts empty, so every flag is off until one is made there:
 the Worker tests put flags in it through its admin API, and the e2e tests'
 server makes `partial-refresh` on for every board (see `e2e/README.md`).
 
-| Flag                   | What it does                                                                                                                                                  |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `require-board-secret` | Refuses the board's socket unless it sends a secret (see "Boards and their secrets"). Turn it on for a board only once its firmware sends one                 |
-| `partial-refresh`      | Sends the board's `state` with `partial`, so it updates its panels with a partial refresh (see `device/README.md`). The admin shows a "Partial refresh" badge |
+| Flag                   | What it does                                                                                                                                                                                                                                                                 |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `require-board-secret` | Refuses the board's socket unless it sends a secret (see "Boards and their secrets"). Turn it on for a board only once the server has its secret (the Hymn Boards page says "Secret set up" or "Enrolled its secret"): one the board made and hasn't enrolled counts as none |
+| `partial-refresh`      | Sends the board's `state` with `partial`, so it updates its panels with a partial refresh (see `device/README.md`). The admin shows a "Partial refresh" badge                                                                                                                |
 
 `require-board-secret` is evaluated when a board connects without its
 secret, so turning it on leaves sockets already open until the board next

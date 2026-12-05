@@ -144,6 +144,21 @@ export class AdminPage {
     await expect(this.page.getByRole("heading", { name: "Hymn Boards" })).toBeVisible();
   }
 
+  /**
+   * Deletes a board's record, through the admin API (the page has no button
+   * for it), to leave the server as the next test expects: the emulated
+   * board has none. A soft check, so it doesn't hide why a test failed.
+   */
+  async forgetBoard(id: string) {
+    const status = await this.page
+      .evaluate(
+        async (board) => (await fetch(`/api/boards/${board}`, { method: "DELETE" })).status,
+        id,
+      )
+      .catch((error: unknown) => String(error));
+    expect.soft(status === 200 || status === 404, `deleting its record: ${status}`).toBe(true);
+  }
+
   /** A board's row on the Hymn Boards page, after a fresh load. */
   async #boardRow(id: string) {
     await this.openBoards();
