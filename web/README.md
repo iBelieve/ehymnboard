@@ -11,7 +11,7 @@ Cloudflare as the Worker `hymnboard`, at `hymnboard.sonrise.io` (see
 
 | Path          | What it is                                                                                                   |
 | ------------- | ------------------------------------------------------------------------------------------------------------ |
-| `src/worker/` | Hono routes (`index.ts`), the `HymnBoard` Durable Object, device names and healthchecks.io pings             |
+| `src/worker/` | Hono routes (`index.ts`), the `HymnBoard` Durable Object, board records and healthchecks.io pings            |
 | `src/client/` | The React admin: line editor, live board preview, the Hymn Boards status page                                |
 | `src/shared/` | Code both sides run: screen geometry, API types, and the 1-bit text rasterizer (opentype.js + scanline fill) |
 | `test/`       | Rasterizer tests against reference screens (`fixtures/render/`) and endpoint tests in the Workers runtime    |
@@ -34,9 +34,9 @@ so it can be evicted between changes while the sockets stay
 open: the runtime answers the boards' `ping` with `pong` itself
 (`setWebSocketAutoResponse`), and each socket's board ID is in its
 attachment. Applying lines or uploading firmware sends every board the new
-`state`. Only the boards in `src/worker/devices.ts` may connect (403
-otherwise), plus any in `EXTRA_DEVICE_IDS` (comma separated, for the e2e
-tests' emulated board; leave it unset in production). While any board is
+`state`. Only boards with a record may connect (403 otherwise), plus any in
+`EXTRA_DEVICE_IDS` (comma separated, for the e2e tests' emulated board;
+leave it unset in production); see "Boards and their secrets" below. While any board is
 connected, an alarm every 10 minutes pings each live board's
 healthchecks.io check and closes sockets that stopped pinging. The first
 alarm between 3 AM and 5 AM in a board's time zone (the one Cloudflare places
@@ -56,6 +56,42 @@ too (pings need `HEALTHCHECKS=on`, which the production
 Worker and the Worker tests (with `fetch` mocked) set, and previews,
 `pnpm dev` and the e2e tests' server don't), and the admin's Hymn Boards page
 (`#boards`) shows each board as Live or Offline.
+
+## Boards and their secrets
+
+Each board the server knows has a record in the `HymnBoard` Durable Object
+(the `boards` table, `src/worker/boards.ts`): its name, its place on the Hymn
+Boards page, its healthchecks.io check, and the SHA-256 of its secret. The
+first two boards' records came from the old `devices.ts`.
+
+A board's secret is 32 random bytes in its flash (see
+[device/README.md](../device/README.md#board-config)), sent on its socket's
+upgrade as `Authorization: Bearer <64 hex digits>`, over TLS. A board gets a
+secret in one of two ways:
+
+- Set up over USB: `POST /api/boards` with `{ "id", "name" }` (for the
+  admin's coming "Set up a board" page) makes or renames the record and
+  answers a new secret for the page to write to the board. The board's old
+  secret stops working at once, and its socket is closed.
+- Enrolling: an admin's "Let it enroll" on the Hymn Boards page (or "Reset
+  secret" for a board that has one; both are
+  `POST /api/boards/<id>/reset-secret`) forgets the board's secret and closes
+  its socket, and for the next hour the first secret the board sends becomes
+  its own. The page shows until when, and then when it enrolled. Only then:
+  the board ids are in this repository, so anyone could claim a board's
+  secret before it did. Outside that hour a board without a secret that sends
+  one is treated as sending none. A board from `EXTRA_DEVICE_IDS` has no
+  record, so it never enrolls.
+
+From then on a socket with another secret is refused. One with none
+(firmware from before secrets) is refused while the board's socket with its
+secret is open (so it can't knock the board off), and once Flagship's
+`require-board-secret` flag is on for that board, whose rules match only
+`deviceId`. If Flagship can't answer, the board may connect. An admin can rename a board or change its
+healthchecks.io check, or remove it with `null`, with
+`PATCH /api/boards/<id>` (`{ "name", "healthcheck_url" }`), for example with
+`curl` and an API key. Flagship rules can match a board's name, so key them
+on `deviceId` instead, or a rename takes the board out of them.
 
 ## Development
 
@@ -204,11 +240,16 @@ own store, which starts empty, so every flag is off until one is made there:
 the Worker tests put flags in it through its admin API, and the e2e tests'
 server makes `partial-refresh` on for every board (see `e2e/README.md`).
 
-| Flag              | What it does                                                                                                                                                  |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `partial-refresh` | Sends the board's `state` with `partial`, so it updates its panels with a partial refresh (see `device/README.md`). The admin shows a "Partial refresh" badge |
+| Flag                   | What it does                                                                                                                                                  |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `require-board-secret` | Refuses the board's socket unless it sends a secret (see "Boards and their secrets"). Turn it on for a board only once its firmware sends one                 |
+| `partial-refresh`      | Sends the board's `state` with `partial`, so it updates its panels with a partial refresh (see `device/README.md`). The admin shows a "Partial refresh" badge |
 
-The Durable Object evaluates the flag whenever it sends a board `state`
+`require-board-secret` is evaluated when a board connects without its
+secret, so turning it on leaves sockets already open until the board next
+reconnects.
+
+The Durable Object evaluates `partial-refresh` whenever it sends a board `state`
 (when lines or firmware change, or the board connects), and only then: a
 board's panels only change after a `state`, so turning the flag on or off (or
 editing a rule) in the dashboard reaches a board before its next update, with

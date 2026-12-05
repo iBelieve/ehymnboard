@@ -26,7 +26,7 @@ export function Root() {
     return <SignIn />;
   }
   if (hash === "#boards") {
-    return <BoardsPage />;
+    return <BoardsPage viewer={viewer} />;
   }
   if (hash === "#profile") {
     return <ProfilePage viewer={viewer} />;
