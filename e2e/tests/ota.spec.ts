@@ -25,9 +25,8 @@ import { OtaBuild } from "../../device/emulator/src/ota-image.ts";
 import { expect, FIRMWARE, publishRelease, test } from "./fixtures.ts";
 
 /**
- * A Firmware cell's text on `version`. A rollback stays noted under the
- * version until a board next installs one, as it may from a run before on
- * a server other than the tests' own.
+ * A Firmware cell's text on `version`, whatever is noted under it (a
+ * rollback stays noted until the board next installs a version).
  */
 function onVersion(version: string) {
   return new RegExp(`^${version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`);
@@ -38,8 +37,8 @@ test("a published release is installed over the air and reported", async ({
   board,
   request,
 }) => {
-  // The same build relabelled as a new release: an image the bootloader
-  // accepts (same key) that reports another version. (The board fixture has
+  // The same build relabelled as a new release: an image the board accepts
+  // (signed with the test key) that reports another version. (The board fixture has
   // the server offering the build's own version.)
   const build = new OtaBuild(FIRMWARE);
   const NEXT = build.nextVersion("ota2");

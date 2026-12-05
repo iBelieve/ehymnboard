@@ -22,9 +22,11 @@
 // WebSocket is live. If it doesn't within its trial boots, the bootloader goes
 // back to the old firmware, still in the other slot.
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import type { Emulator } from "../src/emulator.ts";
-import { OtaBuild } from "../src/ota-image.ts";
+import { bundle, OtaBuild, sealImage } from "../src/ota-image.ts";
 import { boot, count, FIRMWARE, waitForFirstImages } from "./helpers.ts";
 
 const build = new OtaBuild(FIRMWARE);
@@ -324,4 +326,19 @@ test("still checks over HTTP hourly, and at boot even without a socket", () => {
   emu.run(61 * 60_000);
   assert.equal(requests(emu, "/firmware/latest").length, 2, "one more check an hour later");
   assert.equal(emu.reboots, 0);
+});
+
+/** The build's file named `suffix` (after "ehymnboard", as FIRMWARE is named). */
+function buildFile(suffix: string) {
+  return fs.readFileSync(join(dirname(FIRMWARE), basename(FIRMWARE, ".uf2") + suffix));
+}
+
+test("the bridge bundle is the build's signed images, sealed as boards from before signing take them", () => {
+  // Test builds seal them with the example PFB_AES_KEY
+  const key = Buffer.from("CHANGEME");
+  const sealed = bundle(
+    sealImage(buildFile("_ota_image.bin"), key),
+    sealImage(buildFile("_b_ota_image.bin"), key),
+  );
+  assert.ok(buildFile("_ota_bridge_bundle.bin").equals(sealed), "the bridge bundle as sealed here");
 });

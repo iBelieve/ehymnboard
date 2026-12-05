@@ -133,8 +133,20 @@ RC_GTEST_PROP(SignedImageProps, AnyTrailerRoundTrips,
     RC_ASSERT(decode(bytes.data()) == trailer);
 }
 
-RC_GTEST_PROP(SignedImageProps, AnyBytesDecodeSafely, (const signed_image::TrailerBytes &bytes))
+RC_GTEST_PROP(SignedImageProps, AnyBytesDecodeSafely, (const signed_image::TrailerBytes &noise))
 {
+    // Random bytes all but never start with the magic, so also a trailer with
+    // a few of its bytes changed, which decodes or not by where they are
+    auto bytes = noise;
+    if (*rc::gen::arbitrary<bool>())
+    {
+        bytes = encode(sample());
+        const auto changes = *rc::gen::inRange<size_t>(0, 4);
+        for (size_t i = 0; i < changes; i++)
+        {
+            bytes[*rc::gen::inRange<size_t>(0, bytes.size())] = *rc::gen::arbitrary<uint8_t>();
+        }
+    }
     const auto trailer = decode(bytes.data());
     if (trailer)
     {
