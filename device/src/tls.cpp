@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "config_store.h"
 #include "lwip/altcp_tls.h"
 #include "mbedtls/platform.h"
 #include "mbedtls/platform_time.h"
@@ -326,13 +327,13 @@ struct altcp_pcb *tls_new_connection(void *host, u8_t ip_type)
     return pcb;
 }
 
-static altcp_allocator_t server_allocator = {
-    tls_new_connection,
-    const_cast<char *>(SERVER_HOST), // NOLINT(cppcoreguidelines-pro-type-const-cast): only ever read
-};
+static altcp_allocator_t server_allocator = {tls_new_connection, nullptr};
 
 altcp_allocator_t *server_tls_allocator()
 {
+    // The host is fixed once the config's loaded, at boot
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): only ever read
+    server_allocator.arg = const_cast<char *>(server_host());
     return &server_allocator;
 }
 

@@ -249,6 +249,10 @@ set(FIRMWARE_SOURCES
         src/boot_flash.cpp
         src/bootloader_images.S
         src/bootloader_install.cpp
+        src/config_console.cpp
+        src/config_store.cpp
+        src/console.cpp
+        src/device_config.cpp
         src/fetch_image.cpp
         src/flash_write.cpp
         src/healthchecks.cpp
@@ -315,6 +319,11 @@ add_custom_target(ehymnboard_ota_bundle ALL DEPENDS ${OTA_BUNDLE})
 # emulator/autobahn/README.md). Not for real boards.
 add_executable(ehymnboard_autobahn
         src/autobahn_main.cpp
+        src/boot_control.cpp
+        src/config_console.cpp
+        src/config_store.cpp
+        src/console.cpp
+        src/device_config.cpp
         src/flash_write.cpp
         src/http_headers.cpp
         src/long_watchdog.cpp

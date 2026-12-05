@@ -8,7 +8,27 @@ Make sure you install the Raspberry Pi Pico SDK.
 
 ### WiFi Configuration
 
-Copy `secrets.example.h` to `secrets.h` and replace the example config with one or more WiFi SSID and passphrase entries.
+Copy `secrets.example.h` to `secrets.h` and replace the example config with one or more WiFi SSID and passphrase entries. A board joins these only while it has no networks of its own (see [Board config](#board-config)).
+
+### Board config
+
+Each board keeps its own settings in flash (`src/device_config.h`, in the sector at `0x1FE000`), so one firmware image can serve every board: up to four WiFi networks, the server's host name (the build's `EHYMNBOARD_SERVER_HOST` if none) and the board's secret. Updates and `SavedState` writes leave the sector alone, and writing it never touches the panels. A board with networks in its config joins only those; one with none joins the build's (`secrets.h`).
+
+They're set over USB serial (`src/config_console.h`), one command per line, from a serial terminal (turn on its local echo: the board doesn't echo):
+
+```text
+wifi add "St. Paul's WiFi" "the passphrase"   adds a network, or changes its passphrase
+wifi remove "St. Paul's WiFi"                 removes one (never the last)
+server hymnboard.example.org                  the server, from the next boot
+server default                                the build's server, from the next boot
+secret <64 hex digits>                        the board's secret
+show                                          the board and its config, as JSON
+reboot
+```
+
+Each command gets one line back, `#ok` or `#err` and why, in among the board's log. `show` never gives back a passphrase or the secret, and the log never prints one. The board takes commands while it's joining WiFi too, and a network added then is tried at its next scan, so a board that can't get online can be set up without a reboot. It won't `reboot` new firmware that's still on trial, since that would use up one of its trial boots.
+
+The sector holds four 1 KB records, written in turn into erased slots, each numbered and with its own CRC, and the newest whole one wins: a power cut while one is written leaves the one before. The sector is erased only when no erased slot is left after the newest record, so about every fourth save; a cut during that erase can leave no whole record, and the board then falls back to the build's settings. An edit that changes nothing isn't written. Later firmware may add fields to the record, but must keep these where they are, so a board rolled back to this firmware keeps its settings.
 
 ### OTA Key
 
@@ -57,7 +77,8 @@ slots, so it's built twice, linked once for each. Flash is laid out as:
 | Boot record, two copies                 | `0x8000`   | 8 KB    |
 | Slot A                                  | `0xA000`   | 1000 KB |
 | Slot B                                  | `0x104000` | 1000 KB |
-| Reserved (last sector: `SavedState`)    | `0x1FE000` | 8 KB    |
+| Board config                            | `0x1FE000` | 4 KB    |
+| `SavedState`                            | `0x1FF000` | 4 KB    |
 
 Whenever the server pushes a new version, and hourly besides, a board asks the server (`/firmware/latest`) whether it should run a different firmware version. If so, it downloads the image for the slot it isn't running from (`/firmware/image?slot=b`, say) straight into that slot, checks its SHA-256 and that it was built for that slot, writes a new boot record putting it on trial, and reboots. The bootloader starts it with the watchdog armed. Once the new firmware's socket is live and it can make an ordinary request, it commits itself. Until then each boot uses up one of its 3 trial boots; after the last, the bootloader starts the old firmware again, which is still in the other slot. Nothing is ever copied between slots, so a rollback is instant. A version that reached the server and still failed is never tried again; one that never reached the server is tried once more, as its trial boots may all have fallen in an outage.
 
@@ -196,7 +217,8 @@ Notes:
 ### TLS
 
 Everything the board fetches, and its WebSocket, goes over TLS 1.2 to
-`hymnboard.sonrise.io:443` (`EHYMNBOARD_SERVER_HOST` in `CMakeLists.txt`),
+`hymnboard.sonrise.io:443` (`EHYMNBOARD_SERVER_HOST` in `CMakeLists.txt`, or
+the [board config](#board-config)'s server),
 through lwIP's `altcp_tls` on mbedTLS (`src/tls.cpp`, configured in
 `src/mbedtls_config.h`). The board checks the server's certificate chain and
 its name; it doesn't check dates, since it has no clock it could trust before
@@ -239,7 +261,8 @@ cmake -G Ninja -B build -DEHYMNBOARD_TEST_ROOT_CA=ON   # for the emulator only
 
 The hardware-independent parts of the firmware (HTTP header parsing, request
 paths, saved state, WebSocket framing and handshake, the board messages, the
-connection's retry and ping policy and the bootloader's boot record) are unit and property tested on your
+connection's retry and ping policy, the bootloader's boot record, and the board
+config and its console commands) are unit and property tested on your
 computer, no Pico needed. Builds with the host compiler under AddressSanitizer and
 UndefinedBehaviorSanitizer:
 

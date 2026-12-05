@@ -121,6 +121,8 @@ export interface BoardEvents {
   display: { screen: number; frame: Uint8Array; updateControl: number };
   serial: string;
   reboot: { reason: string };
+  /** A flash erase or program, as it starts */
+  flash: FlashOp;
 }
 
 type Listeners = { [K in keyof BoardEvents]: Set<(arg: BoardEvents[K]) => void> };
@@ -141,8 +143,11 @@ export class Board {
     display: new Set(),
     serial: new Set(),
     reboot: new Set(),
+    flash: new Set(),
   };
   serial = "";
+  /** The host's end of the USB serial port, while the firmware has one. */
+  #cdc?: USBCDC;
   boots = 0;
   flashWrites = 0;
   /** REASON for the watchdog reset run() should do next, or 0. */
@@ -280,6 +285,7 @@ export class Board {
    */
   attachSerial(mcu: RP2040) {
     const cdc = new USBCDC(mcu.usbCtrl);
+    this.#cdc = cdc;
     cdc.onSerialData = (bytes) => {
       const text = new TextDecoder().decode(bytes);
       this.serial += text;
@@ -289,6 +295,28 @@ export class Board {
       this.attachSerial(mcu);
       mcu.usbCtrl.resetDevice();
     };
+  }
+
+  /**
+   * Types `text` at the firmware over USB serial, as a terminal or the
+   * admin's Web Serial page would. Lost if the firmware reboots before
+   * reading it, as on a real board.
+   */
+  typeSerial(text: string) {
+    const cdc = this.#cdc;
+    if (!cdc) {
+      throw new Error("the firmware has no USB serial port yet");
+    }
+    const bytes = new TextEncoder().encode(text);
+    if (cdc.txFIFO.itemCount + bytes.length > cdc.txFIFO.size) {
+      throw new Error(`typed ${bytes.length} bytes, more than the USB FIFO has room for`);
+    }
+    // USBCDC holds the firmware's OUT (host to device) reads while it has
+    // nothing to send, as a real host NAKs them, and answers a held one as
+    // soon as a byte comes; the firmware reads the rest as it re-arms.
+    for (const byte of bytes) {
+      cdc.sendSerialByte(byte);
+    }
   }
 
   /**
@@ -357,7 +385,9 @@ export class Board {
     }
     const kind = pc === this.romErase ? "erase" : "program";
     const length = kind === "erase" ? r[1] : r[2];
-    const short = this.#cutsShort({ kind, offset: r[0], length });
+    const op: FlashOp = { kind, offset: r[0], length };
+    this.emit("flash", op);
+    const short = this.#cutsShort(op);
     const done = short ? length >> 4 : length;
     if (kind === "erase") {
       this.flash.fill(0xff, r[0], r[0] + done);

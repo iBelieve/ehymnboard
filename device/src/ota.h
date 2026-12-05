@@ -43,6 +43,10 @@ void ota_handle_boot();
 // so it's tried again.
 void ota_before_offline_reboot();
 
+// Whether this is newly installed firmware still on trial: until it commits,
+// each reboot uses up one of its trial boots
+bool ota_awaiting_commit();
+
 // Called on every main loop iteration. Once the board's WebSocket is live
 // (`live`) and an https:// request has worked too, tells the bootloader that
 // newly installed firmware works (rebooting, so it's rolled back, if requests
