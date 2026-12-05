@@ -219,7 +219,7 @@ export class HymnBoard extends DurableObject<Env> {
 
     let etagStuck = false;
     if (status.device_id) {
-      this.updateDevice(status.device_id, {
+      this.saveDevice(status.device_id, {
         saved_state_writes: status.saved_state_writes,
         last_seen: now,
         last_updated_at: updated ? now : undefined,
@@ -299,6 +299,12 @@ export class HymnBoard extends DurableObject<Env> {
 
   /** Updates what a board reported; returns how it's known, for the logs. */
   updateDevice(id: string, fields: Partial<Omit<Device, "id">>): BoardLabel {
+    this.saveDevice(id, fields);
+    return this.labelOf(id);
+  }
+
+  /** Updates what a board reported (updateDevice, for callers that don't log it). */
+  private saveDevice(id: string, fields: Partial<Omit<Device, "id">>): void {
     // Only overwrite the fields that were given, like the Flask server did.
     const entries = Object.entries(fields).filter(
       (entry): entry is [string, string | number] =>
@@ -313,7 +319,6 @@ export class HymnBoard extends DurableObject<Env> {
         id,
       );
     }
-    return this.labelOf(id);
   }
 
   /**
@@ -447,7 +452,7 @@ export class HymnBoard extends DurableObject<Env> {
    * `authenticated` whether it proved it's the board. See boards.ts.
    */
   private async checkSecret(
-    record: BoardRecord,
+    given: BoardRecord,
     secret: string | null | undefined,
   ): Promise<{ refusal?: string; authenticated: boolean }> {
     if (secret === null) {
@@ -455,6 +460,8 @@ export class HymnBoard extends DurableObject<Env> {
     }
     if (secret !== undefined) {
       const hash = await hashSecret(secret);
+      // Read again after the wait: a Set up or Reset may have changed it since
+      const record = this.boardRecord(given.id) ?? given;
       if (record.secret_hash !== null) {
         return sameHash(hash, record.secret_hash)
           ? { authenticated: true }
@@ -468,19 +475,28 @@ export class HymnBoard extends DurableObject<Env> {
       // Until an admin lets it enroll, as if it had sent none
       console.log(`${record.name} (${record.id}) sent a secret, but may not enroll it now`);
     }
-    if (this.openSockets(record.id).some((ws) => this.liveWithSecret(ws))) {
+    const knockingOff = {
+      refusal: "it sent no secret, and its socket with one is open",
+      authenticated: false,
+    };
+    if (this.hasLiveSocketWithSecret(given.id)) {
+      return knockingOff;
+    }
+    const required = await requireBoardSecretFor(this.env.FLAGS, given.id);
+    if (required === true) {
       return {
-        refusal: "it sent no secret, and its socket with one is open",
+        refusal: "it sent no secret, and require-board-secret is on for it",
         authenticated: false,
       };
     }
-    const required = await requireBoardSecretFor(this.env.FLAGS, record.id);
-    return required === true
-      ? {
-          refusal: "it sent no secret, and require-board-secret is on for it",
-          authenticated: false,
-        }
-      : { authenticated: false };
+    // Again after the wait: the board may have connected with its secret
+    // meanwhile, and accepting this one would replace that socket
+    return this.hasLiveSocketWithSecret(given.id) ? knockingOff : { authenticated: false };
+  }
+
+  /** Whether one of the board's sockets came with its secret and is still heard from. */
+  private hasLiveSocketWithSecret(id: string): boolean {
+    return this.openSockets(id).some((ws) => this.liveWithSecret(ws));
   }
 
   /** Whether a socket came with its board's secret and is still heard from. */
@@ -669,7 +685,7 @@ export class HymnBoard extends DurableObject<Env> {
     } satisfies SocketAttachment);
 
     const at = new Date(now).toISOString();
-    this.updateDevice(deviceId, {
+    this.saveDevice(deviceId, {
       last_seen: at,
       connected_at: at,
       firmware_version: firmwareVersion,
@@ -783,12 +799,12 @@ export class HymnBoard extends DurableObject<Env> {
     // Normally answered by the auto-response; here only if it raced the setup
     if (message === PING) {
       ws.send(PONG);
-      this.updateDevice(attachment.deviceId, { last_seen: at });
+      this.saveDevice(attachment.deviceId, { last_seen: at });
       return;
     }
     const shown = /^shown ([0-9A-Za-z._-]+) ([0-9A-Za-z._-]+) ([0-9A-Za-z._-]+)$/.exec(message);
     if (shown) {
-      this.updateDevice(attachment.deviceId, {
+      this.saveDevice(attachment.deviceId, {
         last_seen: at,
         shown_etags: JSON.stringify(shown.slice(1, 4)),
       });
@@ -830,7 +846,7 @@ export class HymnBoard extends DurableObject<Env> {
     }
     const at = new Date().toISOString();
     for (const deviceId of live) {
-      this.updateDevice(deviceId, { last_seen: at });
+      this.saveDevice(deviceId, { last_seen: at });
     }
     await Promise.all([...live].map((id) => this.ping(id, "", "Socket live")));
     if (this.openSockets().length > 0) {
