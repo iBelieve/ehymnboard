@@ -25,9 +25,8 @@ import { OtaBuild } from "../../device/emulator/src/ota-image.ts";
 import { expect, FIRMWARE, publishRelease, test } from "./fixtures.ts";
 
 /**
- * A Firmware cell's text on `version`. A rollback stays noted under the
- * version until a board next installs one, as it may from a run before on
- * a server other than the tests' own.
+ * A Firmware cell's text on `version`, whatever is noted under it (a
+ * rollback stays noted until the board next installs a version).
  */
 function onVersion(version: string) {
   return new RegExp(`^${version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`);

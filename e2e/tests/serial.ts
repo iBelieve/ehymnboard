@@ -73,14 +73,20 @@ export async function plugIn(
       // No room yet (or no USB port yet, while it restarts): next time
     }
   };
+  // Once `act` is done, the board is unplugged: what either side sends after
+  // goes nowhere (the board's events have no off())
+  let plugged = true;
   await page.exposeFunction("fakeSerialWrite", (text: string) => {
-    if (lost(text)) {
+    if (!plugged || lost(text)) {
       return;
     }
     typing += text;
     type();
   });
   board.emu.board.on("serial", (text) => {
+    if (!plugged) {
+      return;
+    }
     void page
       .evaluate((t) => window.dispatchEvent(new CustomEvent("fake-serial", { detail: t })), text)
       .catch(() => undefined);
@@ -104,6 +110,7 @@ export async function plugIn(
   } finally {
     run.finished = true;
     await running;
+    plugged = false;
   }
 }
 
