@@ -78,10 +78,13 @@ if it has no accounts yet; the tests then start nothing. That can be
 `http://…workers.dev` URL, plain HTTP; previews accept the emulated board). The board's
 clock waits longer for a server that isn't local.
 
-The tests change the server's lines and published firmware, so don't point
-them at a server in use. Each test publishes the build under test as the server's firmware release
+The tests change the server's lines and published firmware, and remove the
+emulated board's record, so don't point them at a server in use. Each test publishes the build under test as the server's firmware release
 before its board boots and again when it ends, so a release left on the
-server can't update a board by surprise.
+server can't update a board by surprise. Before its board boots, each test
+also has the server forget the emulated board (`DELETE /api/boards/0000000000000000`),
+as every test's board is a new one with the same ID: nothing one test's
+board reported, or a name or secret it was given, carries over to the next.
 
 | Variable                    | Default                                                                  |
 | --------------------------- | ------------------------------------------------------------------------ |
@@ -110,8 +113,9 @@ pnpm run lint           # oxlint, type-aware rules via tsrs
 ## Testing a replacement server
 
 Run it and point `E2E_BASE_URL` at it. It must serve the device API and the
-admin page there, with the same sign-in page (`signIn.setup.ts`), and accept the emulated board's
-ID on `/ws`. To make CI test it, change the `webServer` entry in
+admin page there, with the same sign-in page (`signIn.setup.ts`), accept the emulated board's
+ID on `/ws`, and forget it on `DELETE /api/boards/<id>` (answering a 2xx, or
+404 if it doesn't know it). To make CI test it, change the `webServer` entry in
 `playwright.config.ts` to start it: its `command`, the `cwd` that runs in
 (`../web` now) and the `url` Playwright waits on until the server is ready
 (`GET /ok`, which must then answer with a 2xx).
