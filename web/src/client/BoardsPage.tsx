@@ -83,6 +83,11 @@ export function BoardsPage({ viewer }: { viewer: Viewer }) {
             }
           />
         )}
+        {viewer.role === "admin" && (
+          <a className="btn btn-sm btn-primary mt-4" href="#setup">
+            Set up a board
+          </a>
+        )}
         {state?.firmware && (
           <p className="mt-4 text-sm opacity-75">
             Latest firmware {state.firmware.version} (uploaded{" "}

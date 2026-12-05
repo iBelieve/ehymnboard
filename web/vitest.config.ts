@@ -13,6 +13,7 @@ export default defineConfig({
             "test/redraw.test.ts",
             "test/firmware.test.ts",
             "test/flags.test.ts",
+            "test/boardConsole.test.ts",
           ],
           environment: "node",
         },

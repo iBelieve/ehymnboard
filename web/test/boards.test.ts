@@ -323,6 +323,37 @@ describe("Set up a board", () => {
     expect(await connect(NEW, replaced)).toBe(101);
   });
 
+  test("removing a board refuses it and takes it off the page", async () => {
+    const GONE = "0123456789ABCDED";
+    const res = await admin("POST", "/api/boards", { id: GONE, name: "Mistyped" });
+    const { secret } = await res.json<{ secret: string }>();
+    const ws = await keepOpen(GONE, secret);
+    const closed = new Promise<CloseEvent>((resolve) => ws.addEventListener("close", resolve));
+    expect((await admin("DELETE", `/api/boards/${GONE}`)).status).toBe(200);
+    expect((await closed).code).toBe(4000);
+    expect(await board(GONE)).toBeUndefined();
+    expect(await connect(GONE, secret)).toBe(403);
+    // Nor does it come back by asking for firmware or images, or booting
+    for (const path of [
+      `/device_booted?device_id=${GONE}&firmware_version=v1`,
+      `/firmware/latest?device_id=${GONE}&version=v1`,
+      `/images/1?device_id=${GONE}`,
+    ]) {
+      await exports.default.fetch(new Request(`${BASE}${path}`));
+    }
+    expect(await board(GONE)).toBeUndefined();
+    expect((await admin("DELETE", `/api/boards/${GONE}`)).status).toBe(404);
+    expect((await admin("DELETE", `/api/boards/${GONE}`, undefined, {})).status).toBe(401);
+  });
+
+  test("removes a board listed without a record", async () => {
+    // One of EXTRA_DEVICE_IDS, recorded as it connected
+    expect(await connect(EXTRA)).toBe(101);
+    expect((await board(EXTRA))?.known).toBe(false);
+    expect((await admin("DELETE", `/api/boards/${EXTRA}`)).status).toBe(200);
+    expect(await board(EXTRA)).toBeUndefined();
+  });
+
   test("a board set up stays listed when its secret is reset before it's heard from", async () => {
     const UNSEEN = "0123456789ABCDEE";
     expect((await admin("POST", "/api/boards", { id: UNSEEN, name: "Spare" })).status).toBe(201);

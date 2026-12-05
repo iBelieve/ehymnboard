@@ -218,7 +218,8 @@ export class HymnBoard extends DurableObject<Env> {
     const redrawn = redraw && !updated;
 
     let etagStuck = false;
-    if (status.device_id) {
+    // Only for a board it knows: no counts for one removed, or made up
+    if (status.device_id && this.boardRecord(status.device_id)) {
       this.saveDevice(status.device_id, {
         saved_state_writes: status.saved_state_writes,
         last_seen: now,
@@ -305,6 +306,12 @@ export class HymnBoard extends DurableObject<Env> {
 
   /** Updates what a board reported (updateDevice, for callers that don't log it). */
   private saveDevice(id: string, fields: Partial<Omit<Device, "id">>): void {
+    // A board the server doesn't know (one removed, say) isn't recorded, so
+    // it doesn't come back on the Hymn Boards page by asking for images or
+    // firmware
+    if (!this.boardRecord(id)) {
+      return;
+    }
     // Only overwrite the fields that were given, like the Flask server did.
     const entries = Object.entries(fields).filter(
       (entry): entry is [string, string | number] =>
@@ -393,6 +400,30 @@ export class HymnBoard extends DurableObject<Env> {
     return secret;
   }
 
+  /**
+   * Forgets a board: its record and what the server knows of it, so it's
+   * refused from now on (unless it's one of EXTRA_DEVICE_IDS) and leaves the
+   * Hymn Boards page. Closes its socket. Whether the server knew it: by its
+   * record, or by what it reported without one.
+   */
+  deleteBoard(id: string): boolean {
+    // Or a board with no record that the server recorded before records
+    // kept it from doing so
+    if (
+      !this.sql.exec("SELECT 1 FROM boards WHERE id = ?", id).toArray()[0] &&
+      !this.sql.exec("SELECT 1 FROM devices WHERE id = ?", id).toArray()[0]
+    ) {
+      return false;
+    }
+    // While its check is still known, for the ping
+    this.closeSocketsOf(id, "board removed");
+    console.log(`Board removed: ${this.nameOf(id)} (${id})`);
+    this.sql.exec("DELETE FROM boards WHERE id = ?", id);
+    this.sql.exec("DELETE FROM devices WHERE id = ?", id);
+    this.sql.exec("DELETE FROM served_screens WHERE device_id = ?", id);
+    return true;
+  }
+
   /** Changes a board's name or healthchecks.io URL. Whether it has a record. */
   updateBoard(id: string, changes: { name?: string; healthcheck_url?: string | null }): boolean {
     if (!this.sql.exec("SELECT 1 FROM boards WHERE id = ?", id).toArray()[0]) {
@@ -454,7 +485,7 @@ export class HymnBoard extends DurableObject<Env> {
   private async checkSecret(
     given: BoardRecord,
     secret: string | null | undefined,
-  ): Promise<{ refusal?: string; authenticated: boolean }> {
+  ): Promise<{ refusal?: string; authenticated: boolean; provedHash?: string }> {
     if (secret === null) {
       return { refusal: "its Authorization isn't a secret", authenticated: false };
     }
@@ -464,12 +495,12 @@ export class HymnBoard extends DurableObject<Env> {
       const record = this.boardRecord(given.id) ?? given;
       if (record.secret_hash !== null) {
         return sameHash(hash, record.secret_hash)
-          ? { authenticated: true }
+          ? { authenticated: true, provedHash: hash }
           : { refusal: "its secret is wrong", authenticated: false };
       }
       if (enrolling(record)) {
         return this.enroll(record, hash)
-          ? { authenticated: true }
+          ? { authenticated: true, provedHash: hash }
           : { refusal: "another secret was enrolled first", authenticated: false };
       }
       // Until an admin lets it enroll, as if it had sent none
@@ -653,12 +684,19 @@ export class HymnBoard extends DurableObject<Env> {
       return refused("Unknown device\n");
     }
     const { name } = record;
-    const { refusal, authenticated } = await this.checkSecret(
+    const { refusal, authenticated, provedHash } = await this.checkSecret(
       record,
       bearerSecret(request.headers.get("Authorization")),
     );
     if (refusal !== undefined) {
       console.log(`Refusing a socket from ${name} (${deviceId}): ${refusal}`);
+      return refused("Refused\n");
+    }
+    // Removed, or set up again, while its secret was checked (it may have
+    // enrolled the one it sent meanwhile)
+    const still = this.boardRecord(deviceId)?.secret_hash;
+    if (still === undefined || (still !== record.secret_hash && still !== provedHash)) {
+      console.log(`Refusing a socket from ${name} (${deviceId}): its record changed meanwhile`);
       return refused("Refused\n");
     }
 

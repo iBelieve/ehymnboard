@@ -8,7 +8,7 @@
 // device/src/device_config.h) and sends on its socket's upgrade as
 // `Authorization: Bearer <64 hex digits>`, always over TLS with the
 // certificate checked. The server keeps only the hash. A board gets one by
-// setup over USB (POST /api/boards, for the admin's coming "Set up a board"
+// setup over USB (POST /api/boards, from the admin's "Set up a board"
 // page to write the secret this server makes), or by enrolling: while an
 // admin lets a board without a secret enroll (for an hour from "Let it
 // enroll" or "Reset secret" on the Hymn Boards page), the first secret it
@@ -24,8 +24,7 @@
 /** A board's id, as the firmware sends it: the flash chip's unique id. */
 export const BOARD_ID_PATTERN = /^[0-9A-F]{16}$/;
 
-/** Longest board name the admin takes. */
-export const MAX_BOARD_NAME = 60;
+export { MAX_BOARD_NAME } from "../shared/api";
 
 /** A board's record, as stored. */
 export type BoardRecord = {
