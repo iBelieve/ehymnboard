@@ -51,7 +51,7 @@ runs:
         cp src/secrets.example.h src/secrets.h
         cp secrets.example.cmake secrets.cmake
 
-    - uses: astral-sh/setup-uv@v10.4.0
+    - uses: astral-sh/setup-uv@v10.4.2
 
     # pycryptodome, for signing and sealing the OTA images during the build
     - name: Install Python dependencies

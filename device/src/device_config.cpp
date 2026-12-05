@@ -166,9 +166,10 @@ static std::vector<Network>::iterator find_network(Config &config, const std::st
                         [&ssid](const Network &network) { return network.ssid == ssid; });
 }
 
-RecordBytes encode(const Config &config, uint32_t seq)
+// Into `bytes` in place, so a save needs no second 1 KB copy on the stack
+static void encode_into(RecordBytes &bytes, const Config &config, uint32_t seq)
 {
-    RecordBytes bytes{};
+    bytes.fill(0);
     little_endian::put_u32(bytes.data(), MAGIC_AT, MAGIC);
     bytes[FORMAT_AT] = FORMAT;
     bytes[COUNT_AT] = static_cast<uint8_t>(std::min(config.networks.size(), MAX_NETWORKS));
@@ -186,6 +187,12 @@ RecordBytes encode(const Config &config, uint32_t seq)
         std::copy(config.secret->begin(), config.secret->end(), bytes.begin() + SECRET_AT);
     }
     little_endian::put_u32(bytes.data(), CRC_AT, boot::crc32(bytes.data(), CRC_AT));
+}
+
+RecordBytes encode(const Config &config, uint32_t seq)
+{
+    RecordBytes bytes;
+    encode_into(bytes, config, seq);
     return bytes;
 }
 
@@ -265,22 +272,29 @@ static bool is_erased(const uint8_t *bytes)
 
 std::optional<Write> plan_save(const uint8_t *sector, const Config &config)
 {
+    // Built where the caller keeps it (every return is this one object): a
+    // record is 1 KB, and the main stack has little to spare
+    std::optional<Write> write;
     const auto latest = newest(sector);
     // No record is as good as an empty config
     if (latest ? latest->decoded.exact && latest->decoded.config == config : config == Config{})
     {
-        return std::nullopt;
+        return write;
     }
-    const uint32_t seq = latest ? latest->decoded.seq + 1 : 1;
+    write.emplace();
+    write->erase_first = true;
     // Past any a power cut tore
     for (size_t slot = latest ? latest->slot + 1 : 0; slot < SLOTS; slot++)
     {
         if (is_erased(sector + slot * RECORD_BYTES))
         {
-            return Write{false, slot, encode(config, seq)};
+            write->erase_first = false;
+            write->slot = slot;
+            break;
         }
     }
-    return Write{true, 0, encode(config, seq)};
+    encode_into(write->record, config, latest ? latest->decoded.seq + 1 : 1);
+    return write;
 }
 
 Refusal add_network(Config &config, const std::string &ssid, const std::string &passphrase)
