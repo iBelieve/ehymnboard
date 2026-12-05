@@ -9,7 +9,7 @@ packages:
 catalog:
   "@types/node": ^26.6.11
   oxlint: 1.96.0
-  tsrs: 7.1.0-beta.tsrs5
+  tsrs: 7.1.0-beta.tsrs9
   typescript: 7.0.2
 
 # pnpm 12 refuses to install a dependency release younger than this many
