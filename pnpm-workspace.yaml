@@ -4,9 +4,9 @@ packages:
   - device/emulator
 
 # Versions shared by every package, which depend on them as "catalog:". The
-# linter and compiler are bumped together: tsrs is built against its own
-# TypeScript release (7.1.0-beta for now, ahead of the compiler), and the
-# configs at the root are written for these.
+# configs at the root are written for these. tsrs, which gives oxlint its
+# type-aware rules, is built against a TypeScript release of its own, which
+# can be ahead of the compiler's.
 catalog:
   "@types/node": ^26.6.11
   oxlint: 1.96.0
