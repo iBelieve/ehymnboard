@@ -191,7 +191,7 @@ std::optional<std::string> fetch_target_version()
 // layer counts them against the window until we acknowledge them.)
 constexpr size_t STAGING_SIZE = 18 * 1024;
 static_assert(STAGING_SIZE >= TCP_WND, "Staging buffer must hold a full TCP window");
-// Flash pages, which are also whole AES blocks
+// Flash pages
 constexpr size_t PAGE_SIZE = 256;
 static_assert(STAGING_SIZE % PAGE_SIZE == 0, "Staging buffer must hold whole flash pages");
 
@@ -584,6 +584,7 @@ static bool refused(const std::string &version)
 static bool refuse_update(const std::string &version, const char *why)
 {
     printf("OTA: refusing the image: %s\n", why);
+    discard_update();
     refused_version = version;
     refused_until = make_timeout_time_us(REFUSAL_US);
     return true;
@@ -640,6 +641,7 @@ static bool ota_check_for_update()
     const auto size = download_image(version);
     if (size == 0)
     {
+        discard_update();
         // A 404: the server has no image for this slot (a single image, for
         // boards on pico_fota_bootloader), so it's no use asking again soon
         if (download.complete && download.status_code == 404)
@@ -656,6 +658,7 @@ static bool ota_check_for_update()
     if (!check.failure.empty())
     {
         printf("OTA: couldn't check the image: %s\n", check.failure.c_str());
+        discard_update();
         return false;
     }
     if (!check.refusal.empty())

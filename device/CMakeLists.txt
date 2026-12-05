@@ -96,6 +96,15 @@ if (EHYMNBOARD_BUILD_NETWORKS AND NOT EXISTS ${CMAKE_CURRENT_LIST_DIR}/src/secre
     message(FATAL_ERROR "No src/secrets.h: copy src/secrets.example.h and add the networks, or configure "
         "with -DEHYMNBOARD_BUILD_NETWORKS=OFF for a build that joins only the networks in each board's config")
 endif()
+# Whether the build keeps its signed images, and bundles them: not a real
+# build with the networks' passphrases compiled in, as signed images aren't
+# encrypted and anyone can download what the server serves. It keeps only
+# their sealed copies, the bridge's.
+if (EHYMNBOARD_TEST_ROOT_CA OR NOT EHYMNBOARD_BUILD_NETWORKS)
+    set(EHYMNBOARD_PLAIN_OTA_IMAGES ON)
+else()
+    set(EHYMNBOARD_PLAIN_OTA_IMAGES OFF)
+endif()
 
 # The image scripts' signing and sealing need pycryptodome, a uv dev dependency: use
 # the uv environment (`uv sync`) when there is one
@@ -286,7 +295,8 @@ endfunction()
 
 # The OTA images of a build, for `slot` (a or b): its binary signed
 # (${target}_ota_image.bin), and that sealed for boards from before signing
-# (${target}_ota_bridge_image.bin). Only with a signing key.
+# (${target}_ota_bridge_image.bin). Only with a signing key, and the signed
+# one is kept only with EHYMNBOARD_PLAIN_OTA_IMAGES.
 function(ehymnboard_ota_image target slot)
     if (NOT EHYMNBOARD_OTA_SIGNING_KEY)
         return()
@@ -294,6 +304,12 @@ function(ehymnboard_ota_image target slot)
     set(plain ${CMAKE_CURRENT_BINARY_DIR}/${target}.bin)
     set(signed ${CMAKE_CURRENT_BINARY_DIR}/${target}_ota_image.bin)
     set(bridge ${CMAKE_CURRENT_BINARY_DIR}/${target}_ota_bridge_image.bin)
+    set(byproducts ${signed} ${bridge})
+    set(discard_signed)
+    if (NOT EHYMNBOARD_PLAIN_OTA_IMAGES)
+        set(byproducts ${bridge})
+        set(discard_signed COMMAND ${CMAKE_COMMAND} -E remove -f ${signed})
+    endif()
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${target}> ${plain}
         COMMAND ${Python_EXECUTABLE} -I ${OTA_IMAGE_SCRIPT} sign --key ${EHYMNBOARD_OTA_SIGNING_KEY}
@@ -301,7 +317,8 @@ function(ehymnboard_ota_image target slot)
             --release-file ${CMAKE_CURRENT_BINARY_DIR}/firmware_release.txt
             --version-file ${CMAKE_CURRENT_BINARY_DIR}/firmware_version.txt ${plain} ${signed}
         COMMAND ${Python_EXECUTABLE} -I ${OTA_IMAGE_SCRIPT} seal --key ${EHYMNBOARD_OTA_AES_KEY} ${signed} ${bridge}
-        BYPRODUCTS ${signed} ${bridge}
+        ${discard_signed}
+        BYPRODUCTS ${byproducts}
         COMMENT "Making ${target}'s OTA images")
 endfunction()
 
@@ -378,11 +395,12 @@ pico_add_extra_outputs(ehymnboard)
 # (EHYMNBOARD_BUILD_NETWORKS) makes only the bridge bundle, whose images are
 # sealed.
 set(OTA_BUNDLE_KINDS ota_bridge)
-if (EHYMNBOARD_TEST_ROOT_CA OR NOT EHYMNBOARD_BUILD_NETWORKS)
+if (EHYMNBOARD_PLAIN_OTA_IMAGES)
     list(APPEND OTA_BUNDLE_KINDS ota)
 else()
-    # Nor leave one from an earlier configuration to be uploaded by mistake
-    file(REMOVE ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_ota_bundle.bin)
+    # Nor leave any from an earlier configuration to be uploaded by mistake
+    file(REMOVE ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_ota_bundle.bin
+        ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_ota_image.bin ${CMAKE_CURRENT_BINARY_DIR}/ehymnboard_b_ota_image.bin)
     if (EHYMNBOARD_OTA_SIGNING_KEY)
         message(WARNING "src/secrets.h's WiFi passphrases are compiled in, so the build makes only the "
             "sealed bridge bundle, not ehymnboard_ota_bundle.bin: signed images aren't encrypted")
