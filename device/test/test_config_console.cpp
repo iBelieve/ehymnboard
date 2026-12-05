@@ -64,6 +64,12 @@ TEST(LineReader, TakesBackspaces)
                        "ch pass\b\bss\n"),
               (std::vector<std::string>{"wifi add Church pass"}));
     EXPECT_EQ(lines_of("\b\x7fshow\n"), (std::vector<std::string>{"show"}));
+    // Bytes that aren't UTF-8, as a Latin-1 terminal sends for "5£" and
+    // "a°": one at a time, never the character before
+    EXPECT_EQ(lines_of("5\xa3\x7f\n"
+                       "a\xb0\xb0\x7f\x7f\n"
+                       "\xa3\x7f\x7f\n"),
+              (std::vector<std::string>{"5", "a", ""}));
 }
 
 TEST(LineReader, RefusesALongLineUnlessBackspacedUnderTheLimit)
