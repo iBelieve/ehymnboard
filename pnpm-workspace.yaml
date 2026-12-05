@@ -8,7 +8,7 @@ packages:
 # TypeScript release, and the configs at the root are written for these.
 catalog:
   "@types/node": ^26.6.11
-  oxlint: 1.95.0
+  oxlint: 1.96.0
   tsrs: 7.1.0-beta.tsrs5
   typescript: 7.0.2
 
