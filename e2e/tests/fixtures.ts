@@ -186,7 +186,12 @@ export class AdminPage {
   async boardField(id: string, column: "Status" | "Last seen" | "Booted" | "Firmware") {
     const row = await this.#boardRow(id);
     await expect(row).toBeVisible();
-    const headings = await this.page.getByRole("columnheader").allTextContents();
+    // The board table's own headings: the Releases table has a Firmware column too
+    const headings = await this.page
+      .getByRole("table")
+      .filter({ has: row })
+      .getByRole("columnheader")
+      .allTextContents();
     expect(headings).toContain(column);
     // In page order, counting a row header (the board's name, say) as a column too
     return row.getByRole("rowheader").or(row.getByRole("cell")).nth(headings.indexOf(column));

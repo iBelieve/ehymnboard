@@ -56,7 +56,8 @@ function release(value: unknown, repo: string): GitHubRelease | null {
   const found = assets.map(asset).filter((a): a is Asset => a !== null);
   return {
     tag,
-    name: text(value, "name") || tag,
+    // An untitled release goes by its tag, less the releases/ that every tag has
+    name: text(value, "name") || tag.replace(/^releases\//, ""),
     // Made here, not taken from the answer: it's a link on the admin page.
     // Each of the tag's parts encoded, so a '#' or '?' in one stays in it
     url: `https://github.com/${repo}/releases/tag/${tag.split("/").map(encodeURIComponent).join("/")}`,
