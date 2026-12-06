@@ -85,7 +85,7 @@ export function sameHash(a: string, b: string): boolean {
 
 /**
  * A healthchecks.io ping URL, or why it isn't one: https, with nothing after
- * its path, which pings add /log or /failure to.
+ * its path, which pings add /log or /fail to.
  */
 export function healthcheckUrlError(url: string): string | undefined {
   let parsed: URL;
@@ -122,11 +122,11 @@ export function healthchecksOn(env: { HEALTHCHECKS?: string }): boolean {
 
 /**
  * Pings a board's healthchecks.io check, `url` from its record. path is ""
- * (success), "/log" or "/failure". Failures are logged, never thrown.
+ * (success), "/log" or "/fail". Failures are logged, never thrown.
  */
 export async function pingHealthcheck(
   board: { id: string; healthcheck_url: string | null } | undefined,
-  path: "" | "/log" | "/failure",
+  path: "" | "/log" | "/fail",
   data: string,
 ): Promise<void> {
   if (!board?.healthcheck_url) {

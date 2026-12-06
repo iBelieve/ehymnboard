@@ -113,7 +113,7 @@ describe("device status", () => {
 
     await settle();
     expect(pings.map((p) => p.url.split("hc-ping.com/")[1])).toEqual([
-      "a717c5f0-8a83-45f9-92a7-c79a21a437b4/failure",
+      "a717c5f0-8a83-45f9-92a7-c79a21a437b4/fail",
       "a717c5f0-8a83-45f9-92a7-c79a21a437b4/log",
       "6c7ef2cb-71b8-492e-9e11-4ddfacf29d0c/log",
     ]);
@@ -181,7 +181,7 @@ async function stuckAt() {
 }
 
 function failures() {
-  return pings.filter((p) => p.url.endsWith("/failure")).map((p) => p.body);
+  return pings.filter((p) => p.url.endsWith("/fail")).map((p) => p.body);
 }
 
 describe("boards that don't keep their ETag", () => {

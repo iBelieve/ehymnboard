@@ -606,7 +606,7 @@ describe("the nightly redraw", () => {
     // log it: that's not about the downloads
     const aboutDownloads = pings.filter((p) => !p.body.startsWith("Socket closed"));
     expect(
-      aboutDownloads.filter((p) => p.url.endsWith("/log") || p.url.endsWith("/failure")),
+      aboutDownloads.filter((p) => p.url.endsWith("/log") || p.url.endsWith("/fail")),
     ).toEqual([]);
   });
 
