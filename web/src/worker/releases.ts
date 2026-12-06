@@ -57,8 +57,9 @@ function release(value: unknown, repo: string): GitHubRelease | null {
   return {
     tag,
     name: text(value, "name") || tag,
-    // Made here, not taken from the answer: it's a link on the admin page
-    url: `https://github.com/${repo}/releases/tag/${tag}`,
+    // Made here, not taken from the answer: it's a link on the admin page.
+    // Each of the tag's parts encoded, so a '#' or '?' in one stays in it
+    url: `https://github.com/${repo}/releases/tag/${tag.split("/").map(encodeURIComponent).join("/")}`,
     publishedAt: text(value, "published_at"),
     installable: [BUNDLE_ASSET, VERSION_ASSET].every((name) => found.some((a) => a.name === name)),
     assets: found,
@@ -109,12 +110,13 @@ function api(env: Env) {
   if (env.GITHUB_TOKEN) {
     headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
   }
-  const repo = env.RELEASES_REPO ?? RELEASES_REPO;
+  // `||`, not `??`: a var set but empty means the default too
+  const repo = env.RELEASES_REPO || RELEASES_REPO;
   return {
     repo,
     get: (path: string, what: string, notFound?: string) =>
       get({
-        url: `${env.GITHUB_API ?? GITHUB_API}/repos/${repo}${path}`,
+        url: `${env.GITHUB_API || GITHUB_API}/repos/${repo}${path}`,
         headers,
         what,
         notFound,

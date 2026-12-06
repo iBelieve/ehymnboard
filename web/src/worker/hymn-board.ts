@@ -667,17 +667,32 @@ export class HymnBoard extends DurableObject<Env> {
   ): Promise<FirmwareInfo | string> {
     const sha256 = toHex(await crypto.subtle.digest("SHA-256", image));
     // Checked after the await, so no other upload comes between it and the offer
-    const offered =
-      this.sql
-        .exec<{
-          release_number: number | null;
-        }>("SELECT release_number FROM firmware WHERE id = 1")
-        .toArray()[0]?.release_number ?? null;
+    const offered = this.#offeredRelease();
     const release = bundleRelease(new Uint8Array(image));
     if (offered !== null && (release === null || release < offered)) {
       return `${tag} is an older release than the firmware the boards are offered now, which they'd refuse`;
     }
     return this.#offer(version, image, sha256, tag);
+  }
+
+  /**
+   * The release number of the firmware offered now, if it's signed. Firmware
+   * saved before release numbers were stored (schema step 4), or by an older
+   * build after a rollback, has none stored, so it's read from the image.
+   */
+  #offeredRelease(): number | null {
+    const row = this.sql
+      .exec<{
+        release_number: number | null;
+      }>("SELECT release_number FROM firmware WHERE id = 1")
+      .toArray()[0];
+    if (!row || row.release_number !== null) {
+      return row?.release_number ?? null;
+    }
+    const stored = this.sql
+      .exec<{ image: ArrayBuffer }>("SELECT image FROM firmware WHERE id = 1")
+      .toArray()[0];
+    return stored ? bundleRelease(new Uint8Array(stored.image)) : null;
   }
 
   async #offer(

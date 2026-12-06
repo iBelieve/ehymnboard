@@ -4,9 +4,10 @@
 // stand-in (fetch, stubbed), serving releases signed with the test key,
 // whose public half is the tests' OTA_PUBLIC_KEY.
 import { env, exports } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { BoardState, Release } from "../src/shared/api";
-import { fetchRelease } from "../src/worker/releases";
+import { fetchRelease, listReleases } from "../src/worker/releases";
 import { bundle } from "./bundle";
 import { BASE, jsonRequest, signInAsAdmin } from "./signIn";
 import { otherKey, signedBundle, signedImage } from "./signed";
@@ -150,6 +151,17 @@ describe("the admin's list of releases", () => {
     expect((await admin("GET", "/api/releases", undefined, {})).status).toBe(401);
     expect(fetched).toEqual([]);
   });
+
+  test("asks GitHub's own API when the vars are set but empty, and links each tag", async () => {
+    publish("releases/2026-12-06#2", { "notes.txt": "no firmware" });
+    const listed = await listReleases({ ...env, GITHUB_API: "", RELEASES_REPO: "" });
+    expect(fetched.map((f) => f.url)).toEqual([LIST]);
+    expect(listed).toEqual([
+      expect.objectContaining({
+        url: "https://github.com/iBelieve/ehymnboard/releases/tag/releases/2026-12-06%232",
+      }),
+    ]);
+  });
 });
 
 describe("Install on boards", () => {
@@ -233,6 +245,12 @@ describe("Install on boards", () => {
       "releases/2026-12-06 is an older release than the firmware the boards are offered now, which they'd refuse\n",
     );
     expect(await firmware()).toMatchObject({ version: newer, release: "releases/2026-12-13" });
+    // Firmware saved before its release number was stored (before schema
+    // step 4, or by an older build after a rollback) is still checked
+    await runInDurableObject(env.HYMN_BOARD.getByName("main"), (_instance, state) => {
+      state.storage.sql.exec("UPDATE firmware SET release_number = NULL");
+    });
+    expect((await install("releases/2026-12-06")).status).toBe(409);
     // An upload from before signing (the bridge, say) offers no release
     // number, so any release installs after it
     const form = new FormData();
