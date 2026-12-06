@@ -26,7 +26,7 @@ import fs from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import type { Emulator } from "../src/emulator.ts";
-import { bundle, OtaBuild, sealImage } from "../src/ota-image.ts";
+import { bundle, OtaBuild, openImage } from "../src/ota-image.ts";
 import { boot, count, FIRMWARE, waitForFirstImages } from "./helpers.ts";
 
 const build = new OtaBuild(FIRMWARE);
@@ -333,12 +333,11 @@ function buildFile(suffix: string) {
   return fs.readFileSync(join(dirname(FIRMWARE), basename(FIRMWARE, ".uf2") + suffix));
 }
 
-test("the bridge bundle is the build's signed images, sealed as boards from before signing take them", () => {
-  // Test builds seal them with the example PFB_AES_KEY
-  const key = Buffer.from("CHANGEME");
-  const sealed = bundle(
-    sealImage(buildFile("_ota_image.bin"), key),
-    sealImage(buildFile("_b_ota_image.bin"), key),
+test("the bundle to upload is the build's two signed images", () => {
+  const images = [buildFile("_ota_image.bin"), buildFile("_b_ota_image.bin")] as const;
+  assert.deepEqual(
+    images.map((image) => openImage(image).slot),
+    [0, 1],
   );
-  assert.ok(buildFile("_ota_bridge_bundle.bin").equals(sealed), "the bridge bundle as sealed here");
+  assert.ok(buildFile("_ota_bundle.bin").equals(bundle(...images)));
 });

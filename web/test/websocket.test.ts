@@ -15,6 +15,7 @@ import { hashSecret } from "../src/worker/boards";
 import { PARTIAL_REFRESH_FLAG } from "../src/worker/flags";
 import { REDRAW_HOUR, localHour } from "../src/worker/redraw";
 import { deleteFlag, setBoardFlag } from "./flagship";
+import { bundle } from "./bundle";
 import { type Ping, recordPings } from "./healthchecks";
 import { signInAsAdmin } from "./signIn";
 
@@ -239,7 +240,7 @@ describe("GET /ws", () => {
     await board.next(0);
     const form = new FormData();
     form.set("version", "v2");
-    form.set("image", new File([new Uint8Array(512)], "fw.bin"));
+    form.set("image", new File([bundle(new Uint8Array(512), new Uint8Array(512))], "fw.bin"));
     const res = await exports.default.fetch(
       new Request(`${BASE}/firmware`, { method: "POST", headers: AUTH, body: form }),
     );

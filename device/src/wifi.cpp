@@ -19,7 +19,6 @@
 #include "wifi.h"
 
 #include <algorithm>
-#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -30,26 +29,6 @@
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 #include "utils.h"
-
-// The build's networks, for a board whose config has none. A build without
-// them (EHYMNBOARD_BUILD_NETWORKS off) joins only the networks in the board's
-// config.
-#ifdef EHYMNBOARD_BUILD_NETWORKS
-#include "secrets.h"
-#else
-static const std::map<std::string, std::string> WIFI_SSIDS;
-#endif
-
-std::vector<device_config::Network> build_networks()
-{
-    std::vector<device_config::Network> networks;
-    networks.reserve(WIFI_SSIDS.size());
-    for (const auto &[ssid, passphrase] : WIFI_SSIDS)
-    {
-        networks.push_back({ssid, passphrase});
-    }
-    return networks;
-}
 
 namespace
 {
@@ -145,27 +124,18 @@ int on_wifi_scan_complete(void *env, const cyw43_ev_scan_result_t *result)
     return 0;
 }
 
-// The passphrase of a network the board may join, if it's one: the config's
-// networks, or the build's if the config has none
+// The passphrase of a network the board may join, if it's one of its
+// config's (set over USB: see config_console.h)
 std::optional<std::string> passphrase_for(const std::string &ssid)
 {
     const auto &networks = board_config().networks;
-    if (!networks.empty())
-    {
-        const auto network = std::find_if(networks.begin(), networks.end(),
-                                          [&ssid](const device_config::Network &n) { return n.ssid == ssid; });
-        if (network == networks.end())
-        {
-            return std::nullopt;
-        }
-        return network->passphrase;
-    }
-    const auto entry = WIFI_SSIDS.find(ssid);
-    if (entry == WIFI_SSIDS.end())
+    const auto network = std::find_if(networks.begin(), networks.end(),
+                                      [&ssid](const device_config::Network &n) { return n.ssid == ssid; });
+    if (network == networks.end())
     {
         return std::nullopt;
     }
-    return entry->second;
+    return network->passphrase;
 }
 
 // Joins an access point as cyw43_arch_wifi_connect_bssid_timeout_ms() does,

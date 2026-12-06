@@ -4,9 +4,6 @@ sign: a firmware binary as an OTA image: the binary padded to whole pages,
     then a 256-byte trailer (src/signed_image.h) with its slot, release,
     length and version, ending in an ECDSA P-256 signature of everything
     before it. What boards running this firmware install.
-seal: an OTA image as boards from before signing take one: the image, then a
-    256-byte trailer ending in its SHA-256, all AES-256-ECB encrypted. Sealing
-    the signed images makes the bridge to signing for them.
 bundle: both slots' OTA images in one file to upload: an 8-byte magic, each
     image's length (little-endian 32-bit), then the images, A first.
 release: signs a release build's two binaries (ehymnboard.bin for slot A,
@@ -22,19 +19,16 @@ bootloader-uf2: the A/B bootloader for installing over USB: flash's first
 """
 
 import argparse
-import hashlib
 import struct
 import zlib
 from pathlib import Path
 
-from Crypto.Cipher import AES
 from Crypto.Hash import SHA256
 from Crypto.PublicKey import ECC
 from Crypto.Signature import DSS
 
 PAGE = 256
 TRAILER = 256
-KEY_LENGTH = 32
 
 BUNDLE_MAGIC = b"EHBOTA2\0"
 
@@ -99,13 +93,6 @@ def public_key_header(key: ECC.EccKey) -> str:
         "#include <cstdint>\n\n"
         f"static constexpr uint8_t OTA_PUBLIC_KEY[{len(point)}] = {{{numbers}}};\n"
     )
-
-
-def seal(binary: bytes, key: bytes) -> bytes:
-    binary = pad(binary)
-    trailer = b"\0" * (TRAILER - 32) + hashlib.sha256(binary).digest()
-    sealed = AES.new(key, AES.MODE_ECB).encrypt(binary + trailer)
-    return fits_a_slot(sealed, "sealed image")
 
 
 def bundle(image_a: bytes, image_b: bytes) -> bytes:
@@ -186,12 +173,6 @@ def arguments() -> argparse.ArgumentParser:
     key_args = commands.add_parser("public-key")
     key_args.add_argument("key", type=Path, help="a public or private key, PEM")
     key_args.add_argument("out", type=Path)
-    seal_args = commands.add_parser("seal")
-    seal_args.add_argument(
-        "--key", required=True, help=f"the AES key, {KEY_LENGTH} characters"
-    )
-    seal_args.add_argument("binary", type=Path)
-    seal_args.add_argument("out", type=Path)
     bundle_args = commands.add_parser("bundle")
     bundle_args.add_argument("image_a", type=Path)
     bundle_args.add_argument("image_b", type=Path)
@@ -210,8 +191,7 @@ def arguments() -> argparse.ArgumentParser:
 def sign_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """`sign` and `release`: refuses a key that isn't the public key's private
     half, a build with no release number, and for `release` a directory a
-    release build didn't write (any other's binaries may hold WiFi
-    passphrases)."""
+    release build didn't write (any other's may trust the test CA)."""
     key = ECC.import_key(args.key.read_text())
     if key.public_key() != ECC.import_key(args.public_key.read_text()):
         parser.error(f"{args.key} isn't the private half of {args.public_key}")
@@ -219,8 +199,8 @@ def sign_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> N
         if not (args.build / RELEASE_BUILD_MARKER).is_file():
             parser.error(
                 f"{args.build} has no {RELEASE_BUILD_MARKER}: sign only a release"
-                " build's binaries (-DEHYMNBOARD_RELEASE=ON), which hold no WiFi"
-                " passphrases"
+                " build's binaries (-DEHYMNBOARD_RELEASE=ON), which don't trust the"
+                " test CA"
             )
         args.release_file = args.build / "firmware_release.txt"
         args.version_file = args.build / "firmware_version.txt"
@@ -247,10 +227,6 @@ def main() -> None:
         sign_command(parser, args)
     elif args.command == "public-key":
         args.out.write_text(public_key_header(ECC.import_key(args.key.read_text())))
-    elif args.command == "seal":
-        if len(args.key) != KEY_LENGTH:
-            parser.error(f"the key must be {KEY_LENGTH} characters")
-        args.out.write_bytes(seal(args.binary.read_bytes(), args.key.encode()))
     elif args.command == "bundle":
         args.out.write_bytes(
             bundle(args.image_a.read_bytes(), args.image_b.read_bytes())

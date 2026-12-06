@@ -44,20 +44,14 @@ describe("bundles", () => {
   });
 });
 
-describe("a single image, from before the A/B bootloader", () => {
-  test("is only for boards on pico_fota_bootloader, which name no slot", () => {
-    expect(uploadError(A)).toBeNull();
-    expect(bytes(slotImage(A, undefined))).toEqual(A);
-    // Firmware from before the A/B bootloader mustn't run on it, in either slot
-    expect(slotImage(A, "a")).toBeNull();
-    expect(slotImage(A, "b")).toBeNull();
-  });
-
-  test("is checked as before", () => {
-    expect(uploadError(new Uint8Array(0))).toBe("Image is empty");
-    expect(uploadError(new Uint8Array(100))).toMatch(/multiple of 256/);
-    expect(uploadError(new Uint8Array(1001 * 1024))).toMatch(/larger/);
-  });
+test("a single image, as boards from before the A/B bootloader took, is refused", () => {
+  // Firmware from before the A/B bootloader mustn't run on it, in either slot
+  const refusal = "It isn't a bundle of both slots' images (ehymnboard_ota_bundle.bin)";
+  expect(uploadError(A)).toBe(refusal);
+  expect(uploadError(new Uint8Array(0))).toBe(refusal);
+  for (const slot of [undefined, "a", "b"]) {
+    expect(slotImage(A, slot)).toBeNull();
+  }
 });
 
 describe("a release's bundle", () => {
@@ -135,7 +129,9 @@ describe("a release's bundle", () => {
     expect(await check(bundle(page, page))).toBe("Slot A's image isn't whole pages with a trailer");
     const unsigned = new Uint8Array(1024).fill(0xa);
     expect(await check(bundle(unsigned, unsigned))).toBe("Slot A's image isn't signed");
-    expect(await check(await image(0))).toBe("It isn't a bundle of both slots' images");
+    expect(await check(await image(0))).toBe(
+      "It isn't a bundle of both slots' images (ehymnboard_ota_bundle.bin)",
+    );
     expect(await check(bundle(A, new Uint8Array(0)))).toBe("Image is empty");
   });
 });

@@ -20,10 +20,6 @@ dev = [
     "vulture>=2.16",
 ]
 
-[tool.ruff]
-# Third-party submodules
-extend-exclude = ["lib"]
-
 [tool.ruff.lint]
 # On top of the defaults (E4, E7, E9, F): style, import order, bug-prone
 # patterns, security (bandit), complexity, simplifications and pylint.

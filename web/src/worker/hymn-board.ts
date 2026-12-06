@@ -99,7 +99,7 @@ export const STUCK_ETAG_DOWNLOADS = 3;
 
 type StoredScreen = { etag: string; buffer: ArrayBuffer };
 type ScreenRow = StoredScreen & { id: number };
-type FirmwareRow = Omit<FirmwareInfo, "signed"> & {
+type FirmwareRow = FirmwareInfo & {
   image: ArrayBuffer;
   release_number: number | null;
 };
@@ -603,15 +603,11 @@ export class HymnBoard extends DurableObject<Env> {
 
   getFirmwareInfo(): FirmwareInfo | null {
     const row = this.sql
-      .exec<Omit<FirmwareRow, "image">>(
-        "SELECT version, size, sha256, uploaded_at, release, release_number FROM firmware WHERE id = 1",
+      .exec<FirmwareInfo>(
+        "SELECT version, size, sha256, uploaded_at, release FROM firmware WHERE id = 1",
       )
       .toArray()[0];
-    if (!row) {
-      return null;
-    }
-    const { release_number: releaseNumber, ...info } = row;
-    return { ...info, signed: releaseNumber !== null };
+    return row ?? null;
   }
 
   /** The firmware image, and how the board asking for it is known. */
@@ -683,7 +679,6 @@ export class HymnBoard extends DurableObject<Env> {
       sha256,
       uploaded_at: new Date().toISOString(),
       release,
-      signed: releaseNumber !== null,
     };
     this.sql.exec(
       `INSERT OR REPLACE INTO firmware

@@ -22,6 +22,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { forwardTo, isUpgrade, tunnelTo } from "./backend.ts";
 import { Board, type BoardEvents } from "./board.ts";
+import { type BoardConfig, CONFIG_OFFSET, DEFAULT_CONFIG, encodeConfig } from "./device-config.ts";
 import type { AccessPoint } from "./fake-cyw43.ts";
 import { MockSocket } from "./mock-ws.ts";
 import { type TestCert, TlsServer } from "./tls-server.ts";
@@ -221,8 +222,7 @@ export class MockServer {
       return {
         status: 200,
         headers: { "Content-Type": "application/octet-stream" },
-        // As the real server: slot A's for a board that doesn't say (one on
-        // pico_fota_bootloader, which only runs slot A)
+        // As the real server: slot A's for a board that doesn't say
         body: firmware.images[req.query.slot === "b" ? 1 : 0],
       };
     }
@@ -258,8 +258,14 @@ export interface EmulatorOptions {
    * firmware's build directory, if there is one.
    */
   bootloader?: string;
-  /** Defaults to one WPA2 network matching secrets.example.h. */
+  /** Defaults to one WPA2 network, SSID_1, which DEFAULT_CONFIG has. */
   aps?: AccessPoint[];
+  /**
+   * The board's config in flash at its first boot, as if set up over USB:
+   * DEFAULT_CONFIG's networks unless given, or none (null), as on a board
+   * fresh from the factory.
+   */
+  config?: BoardConfig | null;
   quiet?: boolean;
   trace?: boolean;
   /** Copies the firmware's serial output to stdout. */
@@ -291,6 +297,10 @@ export class Emulator {
       bootloader: opts.bootloader ? fs.readFileSync(opts.bootloader) : bootloaderFor(opts.firmware),
       elf: elfFor(opts.firmware, opts.pioBus),
       bootrom: fs.readFileSync(BOOTROM),
+      preload:
+        opts.config === null
+          ? []
+          : [{ offset: CONFIG_OFFSET, bytes: encodeConfig(opts.config ?? DEFAULT_CONFIG) }],
       aps: opts.aps ?? [
         { ssid: "SSID_1", password: "PASSPHRASE_1", bssid: [2, 0x11, 0x22, 0x33, 0x44, 0x55] },
       ],

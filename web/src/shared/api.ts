@@ -59,11 +59,6 @@ export type FirmwareInfo = {
   uploaded_at: string;
   /** The GitHub release's tag, if it was installed from one. */
   release: string | null;
-  /**
-   * Whether its images are signed: false for firmware from before signing,
-   * the bridge's included, which boards from before signing need.
-   */
-  signed: boolean;
 };
 
 /** A firmware release on GitHub, as the admin lists it to install. */

@@ -138,14 +138,4 @@ Refusal set_secret(Config &config, const std::string &hex);
 // In 64 hex digits, lower case
 std::string secret_hex(const Secret &secret);
 
-// What a board's config becomes at boot, or nothing if it stays as it is:
-// with the build's networks (`build_networks`) if it has none of its own,
-// so a later firmware built without networks keeps them, and with
-// `new_secret` if it has no secret, to enroll with the server (see
-// web/src/worker/boards.ts). It takes the build's networks only if it takes
-// every one (at most MAX_NETWORKS, each one add_network() takes): otherwise
-// it keeps none, and joins the build's as a board with none does
-std::optional<Config> seeded(const Config &config, const std::vector<Network> &build_networks,
-                             const Secret &new_secret);
-
 } // namespace device_config

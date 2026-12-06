@@ -6,11 +6,6 @@ import { prettyDate } from "./prettyDate";
 type RowProps = {
   /** The tag of the release the boards are offered, if any. */
   offered: string | null;
-  /**
-   * Whether the boards are offered firmware from before signing (the
-   * bridge, say): a board still on such firmware can't install a release.
-   */
-  unsigned: boolean;
   now: Date;
   onInstalled: () => Promise<void> | undefined;
   /** The release being installed: one at a time, so the last one picked is offered. */
@@ -63,7 +58,6 @@ export function Releases(props: Omit<RowProps, "installing" | "setInstalling">) 
 function ReleaseRow({
   release,
   offered,
-  unsigned,
   now,
   onInstalled,
   installing,
@@ -136,13 +130,6 @@ function ReleaseRow({
           </button>
         )}
       </span>
-      {confirming && unsigned && (
-        <div className="text-warning-content bg-warning/20 w-full rounded px-2 py-1">
-          The boards are offered firmware from before signed releases now (the bridge, say). A board
-          still running firmware from before signing can't install a release, and keeps downloading
-          it: install one only once every board runs the bridge.
-        </div>
-      )}
       {error && <div className="text-error w-full">{error}</div>}
     </li>
   );

@@ -110,7 +110,7 @@ test("step 4 adds the release columns to a version 3 database, keeping its firmw
     const image = new Uint8Array(512).fill(7);
     storage.sql.exec(
       `INSERT INTO firmware (id, version, size, sha256, uploaded_at, image)
-       VALUES (1, 'bridge-1', 512, 'abc', '2026-12-06T00:00:00.000Z', ?)`,
+       VALUES (1, 'v1', 512, 'abc', '2026-12-06T00:00:00.000Z', ?)`,
       image,
     );
 
@@ -118,15 +118,13 @@ test("step 4 adds the release columns to a version 3 database, keeping its firmw
     expect(columns(storage.sql, "firmware")).toEqual(
       expect.arrayContaining(["release", "release_number"]),
     );
-    // The boards are offered it as before, and it reads as firmware from
-    // before signing
+    // The boards are offered it as before
     expect(instance.getFirmwareInfo()).toEqual({
-      version: "bridge-1",
+      version: "v1",
       size: 512,
       sha256: "abc",
       uploaded_at: "2026-12-06T00:00:00.000Z",
       release: null,
-      signed: false,
     });
     const stored = instance.getFirmwareImage().firmware;
     expect(new Uint8Array(stored?.image ?? new ArrayBuffer(0))).toEqual(image);

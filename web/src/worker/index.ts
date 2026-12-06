@@ -265,9 +265,8 @@ app.get("/firmware/latest", async (c) => {
   return c.text(info.version);
 });
 
-// Boards check the image's signature (or, before signed images, decrypt it
-// with their AES key), so it's safe to serve publicly. `slot` is the A/B bootloader's slot the board installs into (see
-// firmware.ts).
+// Boards check the image's signature, so it's safe to serve publicly. `slot`
+// is the A/B bootloader's slot the board installs into (see firmware.ts).
 app.get("/firmware/image", async (c) => {
   const deviceId = c.req.query("device_id");
   const { firmware, board: device } = await board(c.env).getFirmwareImage(deviceId);
@@ -505,9 +504,8 @@ function field(body: unknown, key: string): unknown {
   return entries.find(([name]) => name === key)?.[1];
 }
 
-// Upload the OTA bundle (build/ehymnboard_ota_bundle.bin, or a single image
-// from a build before the A/B bootloader; see firmware.ts) and its version
-// (build/firmware_version.txt). Every board running a different version
+// Upload the OTA bundle (build/ehymnboard_ota_bundle.bin; see firmware.ts)
+// and its version (build/firmware_version.txt). Every board running a different version
 // installs it.
 app.post("/firmware", requireAdmin, async (c) => {
   const form = await c.req.parseBody();
