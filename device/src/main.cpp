@@ -388,12 +388,11 @@ static void update_screen(Screens &screens, const Round &round, std::size_t i, R
             screens.gave_up.at(i) = gave_up;
             results.updated = true;
         }
-        if (gave_up.empty())
-        {
-            // An image without a usable ETag can't be told apart from the
-            // next: wait for any state message instead
-            screens.wanted.at(i).clear();
-        }
+        // The server's answer is current (as for a drawn image, below): the
+        // lines may have changed since the state message the round started
+        // from. An image without a usable ETag can't be told apart from the
+        // next, so that one waits for any state message instead
+        screens.wanted.at(i) = gave_up.empty() ? std::string() : etag;
         screens.redraw.at(i) = false;
         results.answered = true;
         return;
