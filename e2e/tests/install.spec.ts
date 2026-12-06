@@ -66,7 +66,9 @@ test("a release on GitHub is installed on the boards from the admin page", async
     },
   ];
   const shot = (name: string) => screenshot(page, testInfo, name);
-  const release = (name: string) => page.getByRole("listitem").filter({ hasText: name });
+  // A release's row, and the warning or error under it
+  const release = (name: string) =>
+    page.getByRole("table", { name: "Releases" }).getByRole("rowgroup").filter({ hasText: name });
 
   await admin.apply(["Hymn", "1", "", "", "", "2"]);
   await board.untilSerial(`OTA: firmware is up to date (${build.version})`);
