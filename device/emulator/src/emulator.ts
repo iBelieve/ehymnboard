@@ -63,8 +63,8 @@ export function testImage(screen: number, version: number) {
 }
 
 /**
- * A firmware update the server offers: its version and an encrypted OTA image
- * for each slot, [A, B].
+ * A firmware update the server offers: its version and an OTA image for each
+ * slot, [A, B].
  */
 export interface FirmwareUpdate {
   version: string;
@@ -344,6 +344,11 @@ export class Emulator {
 
   get simMs() {
     return this.board.simMs;
+  }
+
+  /** Types `text` at the firmware over USB serial (see Board.typeSerial()). */
+  typeSerial(text: string) {
+    this.board.typeSerial(text);
   }
 
   /** Runs for `ms` of simulated time. */

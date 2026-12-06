@@ -242,6 +242,23 @@ test("doesn't mix full and partial updates in a round, though each panel has its
   assertNoPanelFaults(emu);
 });
 
+test("a panel that failed to draw doesn't make the other panels' updates full", () => {
+  const { emu } = bootPartial();
+  emu.board.panels[1].unresponsive = true;
+  const failed = emu.serial.length;
+  emu.server.setImageBody(2, `h${++version}-2`, hymn(version));
+  emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, failed);
+  // Screen 2 is left alone until its own lines change, so screen 1 still
+  // updates partially, on its own
+  const before = emu.displays.length;
+  assert.equal(change(emu, 1), PARTIAL);
+  assert.equal(emu.displays.length, before + 1);
+  emu.board.panels[1].unresponsive = false;
+  assert.equal(change(emu, 2), FULL);
+  assert.equal(change(emu, 2), PARTIAL);
+  assertNoPanelFaults(emu);
+});
+
 /**
  * Boots, gives screen 2 four partial updates, so its next is its fifth, then
  * changes screen 1 and waits until the board is downloading it, mid-round.

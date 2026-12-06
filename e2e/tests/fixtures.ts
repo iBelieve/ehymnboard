@@ -31,7 +31,9 @@ import {
 } from "@playwright/test";
 import { tunnelTo } from "../../device/emulator/src/backend.ts";
 import { Emulator } from "../../device/emulator/src/emulator.ts";
+import { EMULATED_BOARD_ID } from "../playwright.config.ts";
 import { toPng } from "./frames.ts";
+import { FakeGitHub } from "./github.ts";
 
 /** The firmware under test: $FIRMWARE_UF2, or device/build/ehymnboard.uf2. */
 export const FIRMWARE =
@@ -77,6 +79,22 @@ export async function publishRelease(
     },
   });
   expect(response.status(), await response.text()).toBe(201);
+}
+
+/**
+ * A Firmware cell's text on `version`, whatever is noted under it (a
+ * rollback stays noted until the board next installs a version).
+ */
+export function onVersion(version: string) {
+  return new RegExp(`^${version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`);
+}
+
+/** A screenshot of the whole page, attached to the test's report as `name`. */
+export async function screenshot(page: Page, testInfo: TestInfo, name: string) {
+  const file = testInfo.outputPath(name);
+  // Transitions finished, as a person sees the page a moment later
+  await page.screenshot({ path: file, fullPage: true, animations: "disabled" });
+  await testInfo.attach(name, { path: file, contentType: "image/png" });
 }
 
 /** The version and OTA bundle of the firmware under test, from its build directory. */
@@ -141,6 +159,21 @@ export class AdminPage {
     await this.open();
     await this.page.getByRole("link", { name: "Hymn Boards" }).click();
     await expect(this.page.getByRole("heading", { name: "Hymn Boards" })).toBeVisible();
+  }
+
+  /**
+   * Deletes a board's record, through the admin API (the page has no button
+   * for it), to leave the server as the next test expects: the emulated
+   * board has none. A soft check, so it doesn't hide why a test failed.
+   */
+  async forgetBoard(id: string) {
+    const status = await this.page
+      .evaluate(
+        async (board) => (await fetch(`/api/boards/${board}`, { method: "DELETE" })).status,
+        id,
+      )
+      .catch((error: unknown) => String(error));
+    expect.soft(status === 200 || status === 404, `deleting its record: ${status}`).toBe(true);
   }
 
   /** A board's row on the Hymn Boards page, after a fresh load. */
@@ -322,6 +355,35 @@ export class Board {
     this.#at = await this.emu.untilSerial(text, ms, this.#at);
   }
 
+  /**
+   * Runs until the board, offered `to` while it runs `from`, downloads and
+   * verifies it, reboots into it from slot B and commits it; then for a
+   * minute more, in which it must download and draw nothing.
+   */
+  async installs(from: string, to: string) {
+    const shown = this.emu.displays.length;
+    // The server pushes the new version to the board at once; it downloads
+    // and verifies it, and the bootloader starts it from slot B.
+    await this.untilSerial(`OTA: updating from ${from} to ${to}`, 30_000);
+    await this.untilSerial("OTA: downloaded and verified", 180_000);
+    await this.untilSerial(`Firmware version: ${to}`, 60_000);
+    await this.untilSerial("OTA: running from slot B, A/B bootloader", 30_000);
+    await this.untilSerial("OTA: running newly installed firmware", 30_000);
+    // Once its socket is live on the new release, it commits it.
+    await this.untilSerial("OTA: firmware is healthy, committing", 120_000);
+    await this.untilSerial(`OTA: firmware is up to date (${to})`, 120_000);
+    expect(this.emu.reboots, "one reboot, into the new release").toBe(1);
+    // The update kept its saved screens: nothing downloaded or redrawn...
+    const after = await this.quiet(60_000);
+    expect(after.images).toEqual([]);
+    expect(this.emu.displays.length).toBe(shown);
+    // ...and it stays on the new release: one download, of slot B's image.
+    const downloads = this.emu.net.requests.filter((r) => r.path === "/firmware/image");
+    expect(downloads.map((r) => [r.query.target_version, r.query.slot, r.status])).toEqual([
+      [to, "b", 200],
+    ]);
+  }
+
   powerCycle() {
     this.emu.powerCycle();
   }
@@ -348,13 +410,48 @@ export class Board {
 }
 
 /**
+ * Makes the server forget the emulated board, if it knows it: each test's
+ * board boots on blank flash, a new board, though they all report the same
+ * id. Otherwise the server would take them for one board that forgets what
+ * it drew (the Hymn Boards page's "Re-downloading every poll" warning), and
+ * a name or secret one test gave it would carry over to the next.
+ */
+async function forgetBoard(request: APIRequestContext) {
+  const response = await request.delete(`/api/boards/${EMULATED_BOARD_ID}`);
+  if (!response.ok() && response.status() !== 404) {
+    throw new Error(`removing the board failed: ${response.status()} ${await response.text()}`);
+  }
+}
+
+/**
  * `admin` is the admin page; `backend` is the server's origin; `board`
  * boots a fresh board (blank flash) per test, and its logs and every frame
  * it showed are attached to the report. Before the board boots, and again
  * after the test, the server is made to offer the firmware under test, so
  * a release left over on the server can't update a board by surprise.
  */
-export const test = base.extend<{ admin: AdminPage; backend: string; board: Board }>({
+export const test = base.extend<
+  { admin: AdminPage; backend: string; board: Board; github: FakeGitHub },
+  { githubServer: FakeGitHub }
+>({
+  // The tests' own server asks it for releases (playwright.config.ts): up
+  // for the whole run, so every page that lists releases gets an answer
+  githubServer: [
+    // Playwright reads a fixture's dependencies from its first parameter
+    // oxlint-disable-next-line no-empty-pattern
+    async ({}, use) => {
+      const github = await FakeGitHub.start();
+      await use(github);
+      await github.stop();
+    },
+    { scope: "worker", auto: true },
+  ],
+  // With no releases, unless the test publishes some
+  github: async ({ githubServer }, use) => {
+    githubServer.requests.length = 0;
+    await use(githubServer);
+    githubServer.releases = [];
+  },
   // Signed in with the browser's session (see signIn.setup.ts), as the page
   // is. Its cookie is Secure, so away from this machine it's only sent over
   // https, which the browser upgrades a preview's http:// URL to itself.
@@ -389,6 +486,7 @@ export const test = base.extend<{ admin: AdminPage; backend: string; board: Boar
   board: async ({ backend, request }, use, testInfo) => {
     const release = buildRelease();
     await publishRelease(request, release.version, release.bundle);
+    await forgetBoard(request);
     const board = new Board(backend);
     await use(board);
     // Gone, as a board that lost power is: the next test's board is new

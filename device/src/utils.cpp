@@ -18,6 +18,7 @@
 
 #include "utils.h"
 
+#include "console.h"
 #include "firmware_version.h"
 #include "pico/unique_id.h"
 #include "state.h"
@@ -33,7 +34,8 @@ std::string get_unique_board_id()
 
 DeviceStatus current_device_status()
 {
-    return DeviceStatus{unique_board_id, flash_saved_state->write_count, watchdog_caused_reboot(), FIRMWARE_VERSION};
+    return DeviceStatus{unique_board_id, flash_saved_state->write_count,
+                        watchdog_caused_reboot() && !rebooted_from_console(), FIRMWARE_VERSION};
 }
 
 void reset_pico()

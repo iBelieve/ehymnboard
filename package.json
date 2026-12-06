@@ -15,6 +15,6 @@
     "jscpd": "5.4.3",
     "latest-or-bust": "0.2.0",
     "oxlint": "catalog:",
-    "prettier": "3.10.1"
+    "prettier": "3.10.2"
   }
 }

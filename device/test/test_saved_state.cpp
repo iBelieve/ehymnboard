@@ -1,3 +1,4 @@
+#include "http_headers.h"
 #include "state.h"
 
 #include <cstring>
@@ -134,6 +135,31 @@ TEST(SavedState, UnterminatedFlashStringsAreCut)
     EXPECT_EQ(SavedState(&state, "", "", "").attempted_version(), std::string(OTA_VERSION_SIZE - 1, 'a'));
 }
 
+TEST(SavedState, UnterminatedEtagsAreCut)
+{
+    // As a program cut short leaves them: erased flash after the header
+    SavedState state;
+    std::memset(state.etag1, 0xFF, sizeof(state.etag1));
+    std::memset(state.etag2, 'b', sizeof(state.etag2));
+    std::memset(state.etag3, 0xFF, sizeof(state.etag3));
+
+    const auto etags = state.etags();
+
+    EXPECT_EQ(etags[0], std::string(MAX_ETAG_LENGTH, '\xFF'));
+    EXPECT_EQ(etags[1], std::string(MAX_ETAG_LENGTH, 'b'));
+    EXPECT_EQ(etags[2], std::string(MAX_ETAG_LENGTH, '\xFF'));
+    // Each fits the next save
+    EXPECT_STREQ(SavedState(&state, etags[0], etags[1], etags[2]).etag2, std::string(MAX_ETAG_LENGTH, 'b').c_str());
+}
+
+TEST(SavedState, EtagsReadsTheThreeFields)
+{
+    const SavedState first;
+    const SavedState state(&first, "aaa", "", "!ccc");
+
+    EXPECT_EQ(state.etags(), (std::array<std::string, 3>{"aaa", "", "!ccc"}));
+}
+
 TEST(SavedState, ResetKeepsOtaHistoryFromAnotherLayout)
 {
     // A rolled back update that saved a newer layout must still be rejected
@@ -160,4 +186,55 @@ TEST(SavedState, ResetDropsWhatALayoutWithoutOtaHasThere)
 
     EXPECT_EQ(state.attempted_version(), "");
     EXPECT_EQ(state.rejected_version(), "");
+}
+
+TEST(GaveUp, KeepsTheStartOfAnEtagAndMatchesOnlyThatImage)
+{
+    const std::string etag(MAX_ETAG_LENGTH, 'a');
+    const auto gave_up = gave_up_on(etag);
+    EXPECT_EQ(gave_up.size(), MAX_ETAG_LENGTH - 1);
+    EXPECT_TRUE(is_gave_up(gave_up, etag));
+    EXPECT_FALSE(is_gave_up(gave_up, std::string(MAX_ETAG_LENGTH, 'b')));
+    EXPECT_FALSE(is_gave_up("", ""));
+    EXPECT_FALSE(is_gave_up("", "abc"));
+    EXPECT_TRUE(is_gave_up(gave_up_on("abc"), "abc"));
+    EXPECT_FALSE(is_gave_up(gave_up_on("ab"), "abc"));
+}
+
+TEST(GaveUp, SavedEtagHoldsTheShownEtagOrTheMarkedGaveUpOne)
+{
+    EXPECT_EQ(saved_etag("abc", ""), "abc");
+    EXPECT_EQ(saved_etag("", "def"), "!def");
+    std::string shown = "x";
+    std::string gave_up = "y";
+    load_saved_etag("abc", shown, gave_up);
+    EXPECT_EQ(shown, "abc");
+    EXPECT_EQ(gave_up, "");
+    load_saved_etag("!def", shown, gave_up);
+    EXPECT_EQ(shown, "");
+    EXPECT_EQ(gave_up, "def");
+    load_saved_etag("", shown, gave_up);
+    EXPECT_EQ(shown, "");
+    EXPECT_EQ(gave_up, "");
+}
+
+RC_GTEST_PROP(GaveUp, ASavedEtagFitsAndLoadsBack, ())
+{
+    const auto shown = *etag();
+    const auto image = *etag();
+    const auto gave_up = shown.empty() ? gave_up_on(image) : std::string();
+    const auto saved = saved_etag(shown, gave_up);
+    RC_ASSERT(saved.size() <= MAX_ETAG_LENGTH);
+    // Fits the saved state's field
+    const SavedState first;
+    const SavedState state(&first, saved, "", "");
+    std::string loaded_shown;
+    std::string loaded_gave_up;
+    load_saved_etag(state.etag1, loaded_shown, loaded_gave_up);
+    RC_ASSERT(loaded_shown == shown);
+    RC_ASSERT(loaded_gave_up == gave_up);
+    if (!gave_up.empty())
+    {
+        RC_ASSERT(is_gave_up(loaded_gave_up, image));
+    }
 }

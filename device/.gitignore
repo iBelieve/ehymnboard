@@ -1,2 +1,5 @@
 build*
 secrets.h
+# The release signing key's private half (README.md, "Signing")
+/ota-signing.key
+/certs/ota-signing.key

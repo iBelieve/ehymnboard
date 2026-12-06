@@ -173,7 +173,7 @@ std::string expected_accept(std::string_view key)
 }
 
 std::string build_upgrade_request(std::string_view host, uint16_t port, bool secure, std::string_view target,
-                                  std::string_view key, std::string_view user_agent)
+                                  std::string_view key, std::string_view user_agent, std::string_view bearer)
 {
     const uint16_t default_port = secure ? 443 : 80;
 
@@ -193,6 +193,12 @@ std::string build_upgrade_request(std::string_view host, uint16_t port, bool sec
     {
         request += "User-Agent: ";
         request += user_agent;
+        request += "\r\n";
+    }
+    if (secure && !bearer.empty())
+    {
+        request += "Authorization: Bearer ";
+        request += bearer;
         request += "\r\n";
     }
     request += "\r\n";

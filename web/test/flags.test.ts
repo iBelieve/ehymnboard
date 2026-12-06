@@ -18,7 +18,7 @@ function answering(value: boolean, errorCode?: string) {
 describe("partialRefreshFor", () => {
   test("asks Flagship with the board's ID and name, defaulting to off", async () => {
     const getBooleanDetails = answering(true);
-    expect(await partialRefreshFor({ getBooleanDetails }, LEFT)).toBe(true);
+    expect(await partialRefreshFor({ getBooleanDetails }, LEFT, "Left Hymn Board")).toBe(true);
     expect(getBooleanDetails).toHaveBeenCalledWith(PARTIAL_REFRESH_FLAG, false, {
       targetingKey: LEFT,
       deviceId: LEFT,
@@ -29,21 +29,21 @@ describe("partialRefreshFor", () => {
   test("is off, quietly, if the flag isn't in the app", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const getBooleanDetails = answering(false, "FLAG_NOT_FOUND");
-    expect(await partialRefreshFor({ getBooleanDetails }, LEFT)).toBe(false);
+    expect(await partialRefreshFor({ getBooleanDetails }, LEFT, "Left Hymn Board")).toBe(false);
     expect(warn).not.toHaveBeenCalled();
   });
 
   test("doesn't know if Flagship couldn't evaluate the flag", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const getBooleanDetails = answering(false, "GENERAL");
-    expect(await partialRefreshFor({ getBooleanDetails }, LEFT)).toBeUndefined();
+    expect(await partialRefreshFor({ getBooleanDetails }, LEFT, "Left Hymn Board")).toBeUndefined();
     expect(warn).toHaveBeenCalledOnce();
   });
 
   test("doesn't know if Flagship can't be asked", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const getBooleanDetails = vi.fn(() => Promise.reject(new Error("unreachable")));
-    expect(await partialRefreshFor({ getBooleanDetails }, LEFT)).toBeUndefined();
+    expect(await partialRefreshFor({ getBooleanDetails }, LEFT, "Left Hymn Board")).toBeUndefined();
     expect(warn).toHaveBeenCalledOnce();
   });
 
@@ -51,7 +51,7 @@ describe("partialRefreshFor", () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const getBooleanDetails = vi.fn(() => new Promise<never>(() => undefined));
-    const answer = partialRefreshFor({ getBooleanDetails }, LEFT);
+    const answer = partialRefreshFor({ getBooleanDetails }, LEFT, "Left Hymn Board");
     await vi.advanceTimersByTimeAsync(FLAG_TIMEOUT_MS);
     expect(await answer).toBeUndefined();
     expect(warn).toHaveBeenCalledOnce();

@@ -80,17 +80,30 @@ void abandon_update();
 // forgets that it's rejected. Whether it was.
 bool forget_rejection(const std::string &version);
 
-// Erases the update slot ahead of the writes as they come, and sets up
-// decryption. Returns false on failure.
-bool begin_update();
-// Decrypts `length` bytes (whole 256-byte pages) in place and writes them
-// at `offset` in the update slot
-bool write_update(uint8_t *encrypted, size_t offset, size_t length);
-// Whether the first `size` bytes written are an image whose SHA-256 trailer
-// matches
-bool verify_update(size_t size);
+// Starts an update: the update slot is erased ahead of the writes as they come
+void begin_update();
+// Writes `length` bytes (whole 256-byte pages) at `offset` in the update slot
+bool write_update(const uint8_t *data, size_t offset, size_t length);
+struct UpdateCheck
+{
+    // Why the image can't be installed, or empty if it can
+    std::string refusal;
+    // Why the check itself failed (mbedTLS ran out of memory), so it's worth
+    // checking again later, or empty
+    std::string failure;
+};
+// Whether the first `size` bytes written can be installed as `version`: a
+// signed image (signed_image.h) for the update slot, of that version, no
+// older a release than this firmware, signed with the release key
+UpdateCheck check_update(size_t size, const std::string &version);
 // Whether the written image was linked to run from the slot it's in
 bool update_runs_in_its_slot();
+// After an update that won't be installed (its download failed, or its check
+// did): erases the start of the update slot, if anything was written there,
+// so the bootloader can never start what was. Images aren't encrypted, so it
+// could be anyone's code, and the bootloader checks only a CRC, or for a slot
+// the boot record doesn't describe, that it looks like firmware.
+void discard_update();
 // Tells the bootloader to try the update, `version`, on the next boot, and
 // reboots
 [[noreturn]] void install_update(size_t size, const std::string &version);

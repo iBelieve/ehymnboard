@@ -1,4 +1,4 @@
-import type { BoardState } from "../shared/api";
+import type { BoardState, Release } from "../shared/api";
 import type { Lines } from "../shared/screen";
 import { refreshViewer } from "./auth";
 
@@ -23,6 +23,24 @@ export async function fetchState(): Promise<BoardState> {
   return json<BoardState>(await fetch("/api/state"));
 }
 
+/** The newest firmware releases on GitHub (admins only). */
+export async function fetchReleases(): Promise<Release[]> {
+  return json<Release[]>(await fetch("/api/releases"));
+}
+
+/**
+ * Offers the release tagged `tag` to every board (admins only), once the
+ * server has checked its signatures.
+ */
+export async function installRelease(tag: string): Promise<BoardState> {
+  const res = await fetch("/api/releases/install", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tag }),
+  });
+  return json<BoardState>(res);
+}
+
 export async function saveLines(lines: Lines): Promise<BoardState> {
   const res = await fetch("/api/lines", {
     method: "PUT",
@@ -30,6 +48,30 @@ export async function saveLines(lines: Lines): Promise<BoardState> {
     body: JSON.stringify({ lines }),
   });
   return json<BoardState>(res);
+}
+
+/**
+ * Forgets a board's secret, and lets it enroll the one it sends within the
+ * hour (admins only).
+ */
+export async function resetSecret(boardId: string): Promise<BoardState> {
+  const res = await fetch(`/api/boards/${encodeURIComponent(boardId)}/reset-secret`, {
+    method: "POST",
+  });
+  return json<BoardState>(res);
+}
+
+/**
+ * Sets a board up (admins only): makes or renames its record, and answers
+ * the new secret to write to it. Its old secret stops working at once.
+ */
+export async function setUpBoard(id: string, name: string): Promise<string> {
+  const res = await fetch("/api/boards", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, name }),
+  });
+  return (await json<{ secret: string }>(res)).secret;
 }
 
 /** The bits a board downloads for this screen, and their ETag. */
