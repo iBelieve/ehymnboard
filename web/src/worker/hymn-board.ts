@@ -941,11 +941,7 @@ export class HymnBoard extends DurableObject<Env> {
   }
 
   /** Pings the board's healthchecks.io check, when HEALTHCHECKS=on. */
-  private async ping(
-    deviceId: string,
-    path: "" | "/log" | "/failure",
-    data: string,
-  ): Promise<void> {
+  private async ping(deviceId: string, path: "" | "/log" | "/fail", data: string): Promise<void> {
     if (healthchecksOn(this.env)) {
       await pingHealthcheck(this.labelOf(deviceId), path, data);
     }
