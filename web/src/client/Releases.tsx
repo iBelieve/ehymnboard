@@ -132,7 +132,7 @@ function ReleaseRow({
         <td data-label="Published" className="whitespace-nowrap">
           {release.publishedAt ? (
             <span title={new Date(release.publishedAt).toLocaleString()}>
-              {prettyDate(release.publishedAt, now)}
+              {prettyDate(release.publishedAt, now, { on: false })}
             </span>
           ) : (
             <span className="opacity-40">–</span>
