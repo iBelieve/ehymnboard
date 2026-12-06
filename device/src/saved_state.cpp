@@ -63,6 +63,38 @@ SavedState::SavedState(const SavedState *prev_state, const std::string &etag1, c
     copy_string(ota_rejected_version, prev_state->rejected_version());
 }
 
+// One less than an etag can be, to leave room for the mark
+static constexpr std::size_t GAVE_UP_LENGTH = MAX_ETAG_LENGTH - 1;
+
+std::string gave_up_on(const std::string &etag)
+{
+    return etag.substr(0, GAVE_UP_LENGTH);
+}
+
+bool is_gave_up(const std::string &gave_up, const std::string &wanted)
+{
+    return !gave_up.empty() && gave_up_on(wanted) == gave_up;
+}
+
+std::string saved_etag(const std::string &shown, const std::string &gave_up)
+{
+    return gave_up.empty() ? shown : GAVE_UP_MARK + gave_up_on(gave_up);
+}
+
+void load_saved_etag(const std::string &saved, std::string &shown, std::string &gave_up)
+{
+    if (!saved.empty() && saved.front() == GAVE_UP_MARK)
+    {
+        shown.clear();
+        gave_up = saved.substr(1);
+    }
+    else
+    {
+        shown = saved;
+        gave_up.clear();
+    }
+}
+
 SavedState SavedState::reset() const
 {
     SavedState next;

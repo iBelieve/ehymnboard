@@ -161,6 +161,11 @@ struct Screens
     ScreenEtags shown;
     // The etag the server's last state message asked for
     ScreenEtags wanted;
+    // For a panel that failed to draw an image (what it shows is unknown, so
+    // `shown` is ""), the start of that image's etag (see gave_up_on): it
+    // isn't tried again until the server wants another image for it, or a
+    // redraw. Saved in flash with `shown`
+    ScreenEtags gave_up;
     // The screens to download and draw again though they show what the server
     // wants: it asked for a redraw ("redraw"), and a full refresh clears ghosting
     std::array<bool, SCREEN_COUNT> redraw{};
@@ -197,7 +202,21 @@ static void service(Board &board);
 // Whether a screen needs downloading and drawing
 static bool needs_drawing(const Screens &screens, std::size_t i)
 {
-    return screens.redraw.at(i) || screens.shown.at(i) != screens.wanted.at(i);
+    return screens.redraw.at(i) ||
+           (screens.shown.at(i) != screens.wanted.at(i) && !is_gave_up(screens.gave_up.at(i), screens.wanted.at(i)));
+}
+
+// Whether every panel shows what the server wants, or failed to draw it
+static bool settled(const Screens &screens)
+{
+    for (std::size_t i = 0; i < SCREEN_COUNT; i++)
+    {
+        if (screens.shown.at(i) != screens.wanted.at(i) && !is_gave_up(screens.gave_up.at(i), screens.wanted.at(i)))
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool any_needs_drawing(const Screens &screens)
@@ -352,21 +371,29 @@ static void update_screen(Screens &screens, const Round &round, std::size_t i, R
         // An update cut short may have left the panel showing neither image,
         // so what it shows is unknown, as if never drawn: its next update is
         // a full one, whatever the server asks for. It isn't tried again
-        // until the server sends a state message (the lines change, a
-        // firmware upload, or the socket reconnects, as after any reboot,
-        // since what's saved says it was never drawn) or a redraw, as a panel
-        // that doesn't respond (or whose BUSY can't be read) would otherwise
-        // be tried, and perhaps flash, again and again during a service
-        // (Michael's choice, 2026-11-29: once at once, then wait for the next
-        // change). Not a failing download either, which a reboot might fix.
+        // until the server wants another image for it (its lines change) or
+        // a redraw, not on a reconnect, a firmware upload or a reboot, as a
+        // panel that doesn't respond (or whose BUSY can't be read) would
+        // otherwise be tried, and perhaps flash, during a service (Michael's
+        // choices, 2026-11-29 and 2026-12-06: once at once, then wait for the
+        // next change). Not a failing download either, which a reboot might
+        // fix. Nor does it make other panels' updates full ones: it's only in
+        // a round its own change starts.
         screens.images.forget(i);
-        // A panel that failed before has nothing new to save
-        if (!screens.shown.at(i).empty())
+        const auto gave_up = gave_up_on(etag);
+        // A panel that failed the same way before has nothing new to save
+        if (!screens.shown.at(i).empty() || screens.gave_up.at(i) != gave_up)
         {
             screens.shown.at(i).clear();
+            screens.gave_up.at(i) = gave_up;
             results.updated = true;
         }
-        screens.wanted.at(i).clear();
+        if (gave_up.empty())
+        {
+            // An image without a usable ETag can't be told apart from the
+            // next: wait for any state message instead
+            screens.wanted.at(i).clear();
+        }
         screens.redraw.at(i) = false;
         results.answered = true;
         return;
@@ -374,6 +401,11 @@ static void update_screen(Screens &screens, const Round &round, std::size_t i, R
     if (ret == FetchImageResult::NEW_IMAGE && screens.partial_refresh)
     {
         remember_drawn(screens.images, i, drawn == Drawn::PARTIAL);
+    }
+    if (ret == FetchImageResult::NEW_IMAGE && !screens.gave_up.at(i).empty())
+    {
+        screens.gave_up.at(i).clear();
+        results.updated = true;
     }
     // A redraw of the same image has nothing new to save
     if (etag != screens.shown.at(i))
@@ -422,7 +454,9 @@ static bool update_screens(Board &board)
         printf("- Screen 2 Etag: %s\n", screens.shown[1].c_str());
         printf("- Screen 3 Etag: %s\n", screens.shown[2].c_str());
 
-        SavedState new_state(flash_saved_state, screens.shown[0], screens.shown[1], screens.shown[2]);
+        SavedState new_state(flash_saved_state, saved_etag(screens.shown[0], screens.gave_up[0]),
+                             saved_etag(screens.shown[1], screens.gave_up[1]),
+                             saved_etag(screens.shown[2], screens.gave_up[2]));
         new_state.save();
 
         printf("State saved to flash, %d total writes.\n", new_state.write_count);
@@ -493,7 +527,7 @@ static void service(Board &board)
         // Let the server know what the panels show, if they're current. Then
         // no new image needs downloading, so no download is failing either (a
         // redraw's failures don't count)
-        if (screens.wanted == screens.shown)
+        if (settled(screens))
         {
             screens.failing_since_ms.reset();
             board.link.client().send_text(format_shown_message(screens.shown));
@@ -613,7 +647,11 @@ int main()
     Board board(jitter_seed_for(unique_board_id), now_ms());
     auto &screens = board.screens;
     screens.panels = {&screen1, &screen2, &screen3};
-    screens.shown = {flash_saved_state->etag1, flash_saved_state->etag2, flash_saved_state->etag3};
+    const ScreenEtags saved = {flash_saved_state->etag1, flash_saved_state->etag2, flash_saved_state->etag3};
+    for (std::size_t i = 0; i < SCREEN_COUNT; i++)
+    {
+        load_saved_etag(saved.at(i), screens.shown.at(i), screens.gave_up.at(i));
+    }
     screens.wanted = screens.shown;
 
     printf("Screen 1 Etag: %s\n", screens.shown[0].c_str());

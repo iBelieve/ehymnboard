@@ -96,14 +96,14 @@ test("a panel stuck busy counts as one that didn't draw, without a reboot, and t
   assert.equal(count(emu, "BUSY stayed high for 1000 ms: the panel is stuck"), 2);
   assert.equal(emu.reboots, 0);
 
-  // The next state message tries it again; still stuck, it has nothing new to save
+  // The same state again (a firmware upload broadcasts it) doesn't try it
+  // again, and has nothing to save
   const again = emu.serial.length;
   emu.server.pushState();
-  emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, again);
-  emu.run(10_000);
-  assert.equal(count(emu, "BUSY stayed high for 1000 ms: the panel is stuck"), 4);
+  emu.run(30_000);
+  assert.equal(count(emu, "BUSY stayed high for 1000 ms: the panel is stuck"), 2);
   assert.ok(!emu.serial.slice(again).includes("State saved to flash"), "no flash write");
-  assert.equal(lastShown(emu), "shown stuck-1 - stuck-3");
+  assert.equal(emu.displays.length, before + 2);
   assertNoPanelFaults(emu);
 });
 
@@ -179,15 +179,14 @@ test("a panel that misses an update is drawn again at once, with a full update",
   assertNoPanelFaults(emu);
 });
 
-test("a panel that doesn't respond is reported as never drawn, and tried again only with the next state", () => {
+test("a panel that doesn't respond is reported as never drawn, and tried again only when its own lines change", () => {
   const emu = boot();
   waitForFirstImages(emu);
   const panel = emu.board.panels[1];
   panel.unresponsive = true;
   const before = emu.displays.length;
-  const image = new Uint8Array(RAM_BYTES).fill(0x33);
   const changed = emu.serial.length;
-  emu.server.setImageBody(2, "unplugged", image);
+  emu.server.setImageBody(2, "unplugged", new Uint8Array(RAM_BYTES).fill(0x33));
   emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, changed);
   emu.waitFor("the shown message", () => lastShown(emu)?.split(" ")[2] === "-", 10_000);
   // Not tried again on a timer (a panel whose BUSY can't be read would flash
@@ -198,17 +197,45 @@ test("a panel that doesn't respond is reported as never drawn, and tried again o
   assert.equal(emu.displays.length, before);
   assert.equal(emu.reboots, 0);
 
-  // The next state message (here, screen 1 changing) tries it again, fully
+  // Nor when another screen's lines change, the socket reconnects, or the
+  // board reboots: the panels sit still (CLAUDE.md)
   const screen1 = new Uint8Array(RAM_BYTES).fill(0x55);
   emu.server.setImageBody(1, "next-change", screen1);
-  emu.waitFor("both screens drawn", () => emu.displays.length === before + 2, 60_000);
-  const [first, second] = emu.displays.slice(before);
-  assert.deepEqual([first?.screen, second?.screen], [1, 2]);
-  assert.deepEqual(second?.frame, image);
-  assert.equal(second?.updateControl, 0xf7);
+  emu.waitFor("screen 1 drawn", () => emu.displays.length === before + 1, 60_000);
   emu.waitFor(
     "the shown message",
-    () => lastShown(emu)?.startsWith("shown next-change unplugged ") ?? false,
+    () => lastShown(emu)?.startsWith("shown next-change - ") ?? false,
+    10_000,
+  );
+  const [socket] = emu.server.openSockets;
+  socket?.close(1012, "restarting");
+  emu.waitFor(
+    "a new socket",
+    () => emu.server.openSockets.length === 1 && emu.server.openSockets[0] !== socket,
+    60_000,
+  );
+  emu.run(30_000);
+  const booted = emu.serial.length;
+  emu.powerCycle();
+  emu.waitForSerial("WS: live", 60_000, booted);
+  emu.run(30_000);
+  assert.deepEqual(
+    emu.displays.slice(before).map((d) => d.screen),
+    [1],
+  );
+  assert.equal(lastShown(emu)?.split(" ")[2], "-");
+
+  // Its own lines changing tries it again, fully
+  const image = new Uint8Array(RAM_BYTES).fill(0x66);
+  emu.server.setImageBody(2, "replugged", image);
+  emu.waitFor("screen 2 drawn", () => emu.displays.length === before + 2, 60_000);
+  const last = emu.displays.at(-1);
+  assert.equal(last?.screen, 2);
+  assert.deepEqual(last.frame, image);
+  assert.equal(last.updateControl, 0xf7);
+  emu.waitFor(
+    "the shown message",
+    () => lastShown(emu)?.startsWith("shown next-change replugged ") ?? false,
     10_000,
   );
   assertNoPanelFaults(emu);

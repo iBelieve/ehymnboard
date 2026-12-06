@@ -1,3 +1,4 @@
+#include "http_headers.h"
 #include "state.h"
 
 #include <cstring>
@@ -160,4 +161,55 @@ TEST(SavedState, ResetDropsWhatALayoutWithoutOtaHasThere)
 
     EXPECT_EQ(state.attempted_version(), "");
     EXPECT_EQ(state.rejected_version(), "");
+}
+
+TEST(GaveUp, KeepsTheStartOfAnEtagAndMatchesOnlyThatImage)
+{
+    const std::string etag(MAX_ETAG_LENGTH, 'a');
+    const auto gave_up = gave_up_on(etag);
+    EXPECT_EQ(gave_up.size(), MAX_ETAG_LENGTH - 1);
+    EXPECT_TRUE(is_gave_up(gave_up, etag));
+    EXPECT_FALSE(is_gave_up(gave_up, std::string(MAX_ETAG_LENGTH, 'b')));
+    EXPECT_FALSE(is_gave_up("", ""));
+    EXPECT_FALSE(is_gave_up("", "abc"));
+    EXPECT_TRUE(is_gave_up(gave_up_on("abc"), "abc"));
+    EXPECT_FALSE(is_gave_up(gave_up_on("ab"), "abc"));
+}
+
+TEST(GaveUp, SavedEtagHoldsTheShownEtagOrTheMarkedGaveUpOne)
+{
+    EXPECT_EQ(saved_etag("abc", ""), "abc");
+    EXPECT_EQ(saved_etag("", "def"), "!def");
+    std::string shown = "x";
+    std::string gave_up = "y";
+    load_saved_etag("abc", shown, gave_up);
+    EXPECT_EQ(shown, "abc");
+    EXPECT_EQ(gave_up, "");
+    load_saved_etag("!def", shown, gave_up);
+    EXPECT_EQ(shown, "");
+    EXPECT_EQ(gave_up, "def");
+    load_saved_etag("", shown, gave_up);
+    EXPECT_EQ(shown, "");
+    EXPECT_EQ(gave_up, "");
+}
+
+RC_GTEST_PROP(GaveUp, ASavedEtagFitsAndLoadsBack, ())
+{
+    const auto shown = *etag();
+    const auto image = *etag();
+    const auto gave_up = shown.empty() ? gave_up_on(image) : std::string();
+    const auto saved = saved_etag(shown, gave_up);
+    RC_ASSERT(saved.size() <= MAX_ETAG_LENGTH);
+    // Fits the saved state's field
+    const SavedState first;
+    const SavedState state(&first, saved, "", "");
+    std::string loaded_shown;
+    std::string loaded_gave_up;
+    load_saved_etag(state.etag1, loaded_shown, loaded_gave_up);
+    RC_ASSERT(loaded_shown == shown);
+    RC_ASSERT(loaded_gave_up == gave_up);
+    if (!gave_up.empty())
+    {
+        RC_ASSERT(is_gave_up(loaded_gave_up, image));
+    }
 }

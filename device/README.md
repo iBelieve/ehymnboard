@@ -217,9 +217,11 @@ soon) gets a second try at once, after 100 ms without power, with a full
 update (the one time a round can mix full and partial updates). If that fails too, what the panel shows is unknown (it may show
 neither image): the board reports that screen as never drawn (`-` in `shown`),
 so its next update is a full one, and doesn't try again until the server
-sends a state message (the lines change, a firmware upload, or the socket
-reconnects, as after any reboot, since the saved state says the screen was
-never drawn) or a redraw. Trying again on a timer could make a panel whose BUSY can't be read
+wants another image for that screen (its lines change) or asks for the
+nightly redraw. It saves the screen as given up on that image (`!` and the
+start of its ETag, where the ETag goes), so a reconnect, a firmware upload or
+a reboot doesn't try it again either, and the other screens' changes don't
+include it, so they still update partially. Trying again on a timer could make a panel whose BUSY can't be read
 flash, cut short, over and over during a service. A panel whose BUSY stays
 high (a stuck controller: more than 1 s after a reset, or 30 s into an
 update) counts as one that didn't draw too. The board used to reboot for it,
