@@ -11,7 +11,7 @@ Cloudflare as the Worker `hymnboard`, at `hymnboard.sonrise.io` (see
 
 | Path          | What it is                                                                                                   |
 | ------------- | ------------------------------------------------------------------------------------------------------------ |
-| `src/worker/` | Hono routes (`index.ts`), the `HymnBoard` Durable Object, device names and healthchecks.io pings             |
+| `src/worker/` | Hono routes (`index.ts`), the `HymnBoard` Durable Object, board records and healthchecks.io pings            |
 | `src/client/` | The React admin: line editor, live board preview, the Hymn Boards status page                                |
 | `src/shared/` | Code both sides run: screen geometry, API types, and the 1-bit text rasterizer (opentype.js + scanline fill) |
 | `test/`       | Rasterizer tests against reference screens (`fixtures/render/`) and endpoint tests in the Workers runtime    |
@@ -27,7 +27,11 @@ most 32 KB packed, so `PUT /api/lines` refuses lines whose screen would pack
 to more (only contrived text does, like stacks of accents). Those boards can't
 read raw images, so once they run that firmware the server must keep
 answering `packed=1`. The other device endpoints are `/device_booted`, `/ok`
-and the OTA endpoints `/firmware/latest` and `/firmware/image`.
+and the OTA endpoints `/firmware/latest` and `/firmware/image`. A release is
+uploaded as a bundle of two images, one for each slot of the boards' A/B
+bootloader, and `/firmware/image?slot=b` (or `a`) serves one of them; without
+`slot` it serves slot A's, as boards on pico_fota_bootloader expect (see
+`src/worker/firmware.ts`).
 
 Boards also keep a WebSocket open at `GET /ws` (the messages are in
 [device/README.md](../device/README.md#talking-to-the-server)), so the
@@ -37,9 +41,9 @@ so it can be evicted between changes while the sockets stay
 open: the runtime answers the boards' `ping` with `pong` itself
 (`setWebSocketAutoResponse`), and each socket's board ID is in its
 attachment. Applying lines or uploading firmware sends every board the new
-`state`. Only the boards in `src/worker/devices.ts` may connect (403
-otherwise), plus any in `EXTRA_DEVICE_IDS` (comma separated, for the e2e
-tests' emulated board; leave it unset in production). While any board is
+`state`. Only boards with a record may connect (403 otherwise), plus any in
+`EXTRA_DEVICE_IDS` (comma separated, for the e2e tests' emulated board;
+leave it unset in production); see "Boards and their secrets" below. While any board is
 connected, an alarm every 10 minutes pings each live board's
 healthchecks.io check and closes sockets that stopped pinging. The first
 alarm between 3 AM and 5 AM in a board's time zone (the one Cloudflare places
@@ -59,6 +63,58 @@ too (pings need `HEALTHCHECKS=on`, which the production
 Worker and the Worker tests (with `fetch` mocked) set, and previews,
 `pnpm dev` and the e2e tests' server don't), and the admin's Hymn Boards page
 (`#boards`) shows each board as Live or Offline.
+
+## Boards and their secrets
+
+Each board the server knows has a record in the `HymnBoard` Durable Object
+(the `boards` table, `src/worker/boards.ts`): its name, its place on the Hymn
+Boards page, its healthchecks.io check, and the SHA-256 of its secret. The
+first two boards' records came from the old `devices.ts`.
+
+A board's secret is 32 random bytes in its flash (see
+[device/README.md](../device/README.md#board-config)), sent on its socket's
+upgrade as `Authorization: Bearer <64 hex digits>`, over TLS. A board gets a
+secret in one of two ways:
+
+- Set up over USB, on the admin's "Set up a board" page (`#setup`, admins
+  only, linked from the Hymn Boards page). It talks to a board plugged into
+  the admin's computer over Web Serial (Chrome or Edge on a computer, Chrome
+  on Android), through the board's USB console
+  ([device/README.md](../device/README.md#board-config)): it reads the
+  board's id and config with `show`, makes or renames its record with
+  `POST /api/boards` (`{ "id", "name" }`, which answers a new secret),
+  writes the secret, adds and removes WiFi networks, changes its server if
+  asked, checks with `show` that the board saved it all, and restarts the
+  board. The board's old secret stops working at once, and its socket is
+  closed. The panels don't change (a restart redraws nothing), unless the
+  server changes: then the board shows the new server's lines, which the
+  page warns of. The page checks everything the board would refuse before
+  it changes anything, and works out the changes from what the board has
+  when it starts, so if a step fails, set the board up again.
+  `src/client/boardConsole.ts` is the page's side of the console;
+  `e2e/tests/setup.spec.ts` runs the page against the real firmware.
+- Enrolling, for a board that made its own secret (firmware that seeds its
+  config makes one at its first boot; see
+  [device/README.md](../device/README.md#board-config)): an admin's "Let it
+  enroll" on the Hymn Boards page (or "Reset secret" for a board that has one; both are
+  `POST /api/boards/<id>/reset-secret`) forgets the board's secret and closes
+  its socket, and for the next hour the first secret the board sends becomes
+  its own. The page shows until when, and then when it enrolled. Only then:
+  the board ids are in this repository, so anyone could claim a board's
+  secret before it did. Outside that hour a board without a secret that sends
+  one is treated as sending none. A board from `EXTRA_DEVICE_IDS` has no
+  record, so it never enrolls.
+
+From then on a socket with another secret is refused. One with none
+(firmware from before secrets) is refused while the board's socket with its
+secret is open (so it can't knock the board off), and once Flagship's
+`require-board-secret` flag is on for that board, whose rules match only
+`deviceId`. If Flagship can't answer, the board may connect. An admin can rename a board or change its
+healthchecks.io check, or remove it with `null`, with
+`PATCH /api/boards/<id>` (`{ "name", "healthcheck_url" }`), for example with
+`curl` and an API key, and remove a board (a mistyped one, say) with
+`DELETE /api/boards/<id>`: it's refused from then on and leaves the page. Flagship rules can match a board's name, so key them
+on `deviceId` instead, or a rename takes the board out of them.
 
 ## Development
 
@@ -171,6 +227,24 @@ The Worker's secrets, `BETTER_AUTH_SECRET` and `SETUP_PASSWORD` (see
 deploy of any new Worker. Once the first account exists, `SETUP_PASSWORD`
 does nothing, so it can be deleted.
 
+### Firmware releases
+
+The Hymn Boards page lists the newest firmware releases on GitHub and installs
+one on the boards (see device/README.md, "Releases"). The Worker downloads the
+release's OTA bundle and checks its signatures before it offers it
+(`src/worker/releases.ts`), with these vars:
+
+| Var              | What it's for                                                                                                                                                                                      |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OTA_PUBLIC_KEY` | The release key's public half: `device/certs/ota-signing.pub.pem`'s text. Without it, nothing installs from GitHub (uploads still work)                                                            |
+| `GITHUB_TOKEN`   | A secret, for production: a fine-grained token with read-only access to public repositories. Without it, GitHub allows 60 requests an hour per address, which the Worker shares with other Workers |
+| `GITHUB_API`     | GitHub's API, `https://api.github.com` unless set (the e2e tests point it at a stand-in)                                                                                                           |
+| `RELEASES_REPO`  | The repository whose releases are listed, `iBelieve/ehymnboard` unless set                                                                                                                         |
+
+Set `OTA_PUBLIC_KEY` with `pnpm exec wrangler secret put OTA_PUBLIC_KEY < ../device/certs/ota-signing.pub.pem`
+(it isn't secret, but a secret keeps its line breaks and outlives deploys),
+and the same with `wrangler preview base-config secret put` for previews.
+
 ### Previews
 
 Every push to another branch that changes the web app gets its own
@@ -207,11 +281,16 @@ own store, which starts empty, so every flag is off until one is made there:
 the Worker tests put flags in it through its admin API, and the e2e tests'
 server makes `partial-refresh` on for every board (see `e2e/README.md`).
 
-| Flag              | What it does                                                                                                                                                  |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `partial-refresh` | Sends the board's `state` with `partial`, so it updates its panels with a partial refresh (see `device/README.md`). The admin shows a "Partial refresh" badge |
+| Flag                   | What it does                                                                                                                                                                                                                                                                 |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `require-board-secret` | Refuses the board's socket unless it sends a secret (see "Boards and their secrets"). Turn it on for a board only once the server has its secret (the Hymn Boards page says "Secret set up" or "Enrolled its secret"): one the board made and hasn't enrolled counts as none |
+| `partial-refresh`      | Sends the board's `state` with `partial`, so it updates its panels with a partial refresh (see `device/README.md`). The admin shows a "Partial refresh" badge                                                                                                                |
 
-The Durable Object evaluates the flag whenever it sends a board `state`
+`require-board-secret` is evaluated when a board connects without its
+secret, so turning it on leaves sockets already open until the board next
+reconnects.
+
+The Durable Object evaluates `partial-refresh` whenever it sends a board `state`
 (when lines or firmware change, or the board connects), and only then: a
 board's panels only change after a `state`, so turning the flag on or off (or
 editing a rule) in the dashboard reaches a board before its next update, with

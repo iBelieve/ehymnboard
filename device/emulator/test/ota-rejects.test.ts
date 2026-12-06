@@ -20,14 +20,18 @@
 // it runs and keeps working. (Apart from ota.test.ts so the test runner can
 // run the two files side by side.)
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { test } from "node:test";
 import type { Emulator } from "../src/emulator.ts";
-import { OtaBuild, sealImage } from "../src/ota-image.ts";
+import { OtaBuild, sealImage, signImage } from "../src/ota-image.ts";
 import type { HttpResponse } from "../src/virtual-net.ts";
 import { boot, count, FIRMWARE, waitForFirstImages } from "./helpers.ts";
 
 const build = new OtaBuild(FIRMWARE);
 const NEXT = build.nextVersion("ota2");
+/** Where slot B starts in flash (boot::SLOT_OFFSETS), and a flash sector's size */
+const SLOT_B = 0x104000;
+const SECTOR_BYTES = 4096;
 
 /**
  * Boots with the server offering NEXT, answering the download with `image`;
@@ -36,9 +40,9 @@ const NEXT = build.nextVersion("ota2");
 function offer(image: Uint8Array | HttpResponse, failure: string) {
   const emu = boot();
   if (image instanceof Uint8Array) {
-    emu.server.firmware = { version: NEXT, image };
+    emu.server.firmware = { version: NEXT, images: [image, image] };
   } else {
-    emu.server.firmware = { version: NEXT, image: new Uint8Array() };
+    emu.server.firmware = { version: NEXT, images: [new Uint8Array(), new Uint8Array()] };
     emu.server.override = (req) => (req.path === "/firmware/image" ? image : undefined);
   }
   const at = emu.waitForSerial(`OTA: updating from ${build.version} to ${NEXT}`, 60_000);
@@ -52,22 +56,85 @@ function assertStillRunning(emu: Emulator) {
   emu.run(60_000);
   assert.equal(emu.server.openSockets.length, 1, "live on its socket");
   assert.equal(emu.reboots, 0);
-  assert.equal(count(emu, "[BOOTLOADER] Nothing to swap"), 1, "only the first boot");
+  assert.equal(count(emu, "OTA: running from slot A"), 1, "only the first boot");
   assert.equal(count(emu, "Firmware version:"), 1);
 }
 
-test("rejects an image that doesn't match its SHA-256", () => {
-  const image = build.imageFor(NEXT);
-  // Flipping a bit garbles one 16 byte AES block of the decrypted image.
-  image[image.length >> 1] ^= 0x01;
+const refusing = (why: string) => `OTA: refusing the image: ${why}`;
 
-  assertStillRunning(offer(image, "OTA: SHA-256 check failed, discarding image"));
+const downloads = (emu: Emulator) =>
+  emu.net.requests.filter((r) => r.path === "/firmware/image").length;
+
+test("rejects an image changed after it was signed", () => {
+  for (const at of [0x100, 0x40000]) {
+    const image = build.imageFor(NEXT, 1);
+    image[at] ^= 0x01;
+    assertStillRunning(offer(image, refusing("its signature isn't the release key's")));
+  }
 });
 
-test("rejects an image encrypted with another key", () => {
-  const image = sealImage(build.binary, Buffer.from("anotherkey".padEnd(32, "x")));
+test("rejects an image signed with another key, and erases the start of its slot", () => {
+  const { privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const image = signImage(
+    build.binaryFor(NEXT, 1),
+    { slot: 1, release: build.release, version: NEXT },
+    privateKey,
+  );
+  const emu = offer(image, refusing("its signature isn't the release key's"));
+  assertStillRunning(emu);
+  // Its vector table, so the bootloader, which checks only a CRC, can never
+  // start it
+  const start = emu.board.flash.subarray(SLOT_B, SLOT_B + SECTOR_BYTES);
+  assert.ok(
+    start.every((byte) => byte === 0xff),
+    "slot B's first sector erased",
+  );
+});
 
-  assertStillRunning(offer(image, "OTA: SHA-256 check failed, discarding image"));
+test("rejects an image from before signing (AES encrypted)", () => {
+  const image = sealImage(build.binaryFor(NEXT, 1), Buffer.from("CHANGEME"));
+  assertStillRunning(offer(image, refusing("it isn't signed")));
+});
+
+test("doesn't download a refused image again for six hours, unless another version is offered", () => {
+  const emu = offer(build.imageFor(NEXT, 0), refusing("it's for the other slot"));
+  waitForFirstImages(emu, 120_000);
+  // Past the next hourly check, and with the version pushed on the socket
+  emu.server.setFirmware({
+    version: NEXT,
+    images: [build.imageFor(NEXT, 0), build.imageFor(NEXT, 0)],
+  });
+  emu.run(61 * 60_000);
+  assert.equal(downloads(emu), 1, "the refused image only once");
+  assert.ok(count(emu, `OTA: server offers ${NEXT}, whose image was refused, skipping`) >= 1);
+  // Six hours on, in case an admin uploaded a fixed image under that version
+  emu.run(6 * 60 * 60_000);
+  assert.equal(downloads(emu), 2, "the refused image again after six hours");
+
+  const later = build.nextVersion("ota3");
+  emu.server.setFirmware({ version: later, images: build.imagesFor(later) });
+  emu.waitForSerial(`OTA: updating from ${build.version} to ${later}`, 60_000);
+});
+
+test("rejects an image signed for the other slot", () => {
+  assertStillRunning(offer(build.imageFor(NEXT, 0), refusing("it's for the other slot")));
+});
+
+test("rejects an image signed for its slot but built for the other", () => {
+  // Slot A's code, which the board in slot A can't run from slot B
+  const image = build.imageFor(NEXT, 0, { slot: 1 });
+  assertStillRunning(offer(image, refusing("it isn't built for slot B")));
+});
+
+test("rejects an image of another version than the server offered", () => {
+  const other = build.nextVersion("ota3");
+  const image = build.imageFor(NEXT, 1, { version: other });
+  assertStillRunning(offer(image, refusing(`it's version ${other}, not ${NEXT}`)));
+});
+
+test("rejects an older release than its own", () => {
+  const image = build.imageFor(NEXT, 1, { release: build.release - 1 });
+  assertStillRunning(offer(image, refusing("it's an older release than this firmware")));
 });
 
 test("rejects an image that isn't whole flash pages", () => {
@@ -76,14 +143,14 @@ test("rejects an image that isn't whole flash pages", () => {
   assertStillRunning(offer(image, "OTA: invalid firmware image size 1000"));
 });
 
-test("rejects an image too big for the download slot", () => {
+test("rejects an image too big for a slot", () => {
   const image = new Uint8Array(1001 * 1024);
 
   assertStillRunning(offer(image, `OTA: invalid firmware image size ${image.length}`));
 });
 
 test("gives up on a download cut off part way", () => {
-  const image = build.imageFor(NEXT);
+  const image = build.imageFor(NEXT, 1);
   const cut: HttpResponse = { status: 200, body: image, truncateAt: 100_000 };
 
   assertStillRunning(offer(cut, "OTA: download failed"));

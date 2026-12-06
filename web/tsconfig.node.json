@@ -12,6 +12,12 @@
     "test/pixel-runs.test.ts",
     "test/prettyDate.test.ts",
     "src/shared",
-    "src/client/prettyDate.ts"
+    "src/client/prettyDate.ts",
+    "src/client/boardConsole.ts",
+    "test/boardConsole.test.ts",
+    "test/firmware.test.ts",
+    "test/bundle.ts",
+    "test/signed.ts",
+    "src/worker/firmware.ts"
   ]
 }

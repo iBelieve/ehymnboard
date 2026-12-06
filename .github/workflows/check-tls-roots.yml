@@ -7,12 +7,15 @@ name: Check TLS roots
 # verify against the bundle, with the TLS the firmware speaks: TLS 1.2, its
 # ECDHE cipher suites and curves. A failed scheduled run emails whoever last
 # changed this schedule; fix it by adding the new root to roots.pem and
-# releasing firmware before the old certificate is gone.
+# releasing firmware before the old certificate is gone. release.yml runs it
+# too, so no release ships roots that can't verify the live server.
 
 on:
   schedule:
     - cron: "17 13 * * *"
   workflow_dispatch:
+  # release.yml, before it builds a release
+  workflow_call:
   pull_request:
     paths:
       - device/certs/roots.pem

@@ -3,7 +3,8 @@
 # with -DEHYMNBOARD_TEST_ROOT_CA=ON (which trusts root.pem as well as
 # ../roots.pem). Test only: the private keys are public, here in the
 # repository, so a build that trusts root.pem must never reach a real board
-# (CMakeLists.txt refuses to make one with a real OTA key).
+# (CMakeLists.txt makes one trust only the test OTA signing key, whose images
+# real boards refuse).
 #
 # Run from this directory to regenerate them all; the emulator tests then
 # need a firmware rebuild.
@@ -60,5 +61,10 @@ openssl req -new -x509 -key untrusted-root.key -subj "/O=eHymnBoard tests/CN=Unt
     -addext 'keyUsage=critical,keyCertSign,cRLSign' -out untrusted-root.pem
 sign "$HOST" server.key untrusted-root.pem untrusted-root.key "basicConstraints=critical,CA:false
 subjectAltName=DNS:$HOST" untrusted.pem
+
+# The key test builds' OTA images are signed with, and trust (a real board
+# trusts only certs/ota-signing.pub.pem)
+ec_key ota-signing.key
+openssl pkey -in ota-signing.key -pubout -out ota-signing.pub.pem
 
 rm -f root.key intermediate.key untrusted-root.key untrusted-root.pem

@@ -1,5 +1,5 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
-import type { BoardState, DeviceStatusParams, Viewer } from "../shared/api";
+import type { BoardLabel, BoardState, DeviceStatusParams, Viewer } from "../shared/api";
 import { getFont } from "../shared/font";
 import { BOARD_MAX_PACKED_BYTES, packPixelRuns } from "../shared/pixel-runs";
 import { renderScreen } from "../shared/render";
@@ -12,23 +12,19 @@ import {
   type Lines,
 } from "../shared/screen";
 import {
-  DEVICE_NAMES,
-  deviceSortIndex,
-  getDeviceName,
+  BOARD_ID_PATTERN,
+  healthcheckUrlError,
   healthchecksOn,
+  MAX_BOARD_NAME,
   pingHealthcheck,
-} from "./devices";
+} from "./boards";
 
+import { FIRMWARE_VERSION_PATTERN, slotImage, uploadError } from "./firmware";
+import { fetchRelease, listReleases } from "./releases";
 import { STUCK_ETAG_DOWNLOADS } from "./hymn-board";
 import * as accounts from "./accounts";
 
 export { HymnBoard } from "./hymn-board";
-
-// Must match the device: OTA images are written to flash in 256-byte pages,
-// the download slot is 1000 KB, and versions are at most 47 characters.
-const FIRMWARE_PAGE_SIZE = 256;
-const FIRMWARE_MAX_SIZE = 1000 * 1024;
-const FIRMWARE_VERSION_PATTERN = /^[0-9A-Za-z._-]{1,47}$/;
 
 const MAX_LINE_LENGTH = 100;
 
@@ -128,15 +124,15 @@ app.get("/ok", (c) => c.body(null, 204));
 
 // The board's WebSocket: the server pushes its state (screen etags and
 // firmware version) here, so it no longer polls. Images still come from
-// /images/N. Only the known boards may connect.
+// /images/N. Only the known boards may connect, with their secrets once
+// they have them (the Durable Object checks; see boards.ts).
 app.get("/ws", async (c) => {
   if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
     return c.text("Expected a WebSocket upgrade\n", 426);
   }
+  // What can't be a board's id never wakes the Durable Object
   const deviceId = c.req.query("device_id");
-  const extra = (c.env.EXTRA_DEVICE_IDS ?? "").split(",").map((id) => id.trim());
-  const known = deviceId && (Object.hasOwn(DEVICE_NAMES, deviceId) || extra.includes(deviceId));
-  if (!known) {
+  if (!BOARD_ID_PATTERN.test(deviceId ?? "")) {
     console.log(`Refusing a socket from unknown device ${deviceId}`);
     return c.text("Unknown device\n", 403);
   }
@@ -164,24 +160,23 @@ app.get("/images/:id{[0-9]+}", async (c) => {
     return c.body(null, 304);
   }
 
+  const { board: device } = result;
   if (result.redraw) {
-    console.log(
-      `Device ${getDeviceName(status.device_id)} (${status.device_id}) redrawing image ${id} (${result.etag})`,
-    );
+    console.log(`Device ${device.name} (${device.id}) redrawing image ${id} (${result.etag})`);
   } else {
     console.log(
-      `Device ${getDeviceName(status.device_id)} (${status.device_id}) updating image ${id} from ${etag} to ${result.etag}`,
+      `Device ${device.name} (${device.id}) updating image ${id} from ${etag} to ${result.etag}`,
     );
-    ping(c, status.device_id, "/log", `Updating image ${id}`);
+    ping(c, device, "/log", `Updating image ${id}`);
   }
 
   if (result.etagStuck) {
     console.log(
-      `Warning: Device ${getDeviceName(status.device_id)} (${status.device_id}) downloaded image ${id} ${STUCK_ETAG_DOWNLOADS} times in a row without keeping its ETag`,
+      `Warning: Device ${device.name} (${device.id}) downloaded image ${id} ${STUCK_ETAG_DOWNLOADS} times in a row without keeping its ETag`,
     );
     ping(
       c,
-      status.device_id,
+      device,
       "/failure",
       `Board isn't keeping its ETag: downloaded image ${id} ${STUCK_ETAG_DOWNLOADS} times in a row`,
     );
@@ -201,47 +196,66 @@ app.get("/device_booted", async (c) => {
   let otaStatus = c.req.query("ota_status");
   let otaVersion = c.req.query("ota_version");
   let otaAt: string | undefined;
-  const name = getDeviceName(device_id);
 
   // An OTA report needs a valid version; otherwise it's an ordinary boot.
   const validOtaVersion = otaVersion !== undefined && FIRMWARE_VERSION_PATTERN.test(otaVersion);
-
-  if (otaStatus === "updated" && validOtaVersion) {
+  if ((otaStatus === "updated" || otaStatus === "rolled_back") && validOtaVersion) {
     otaAt = new Date().toISOString();
-    console.log(`Device installed firmware ${otaVersion}: ${name} (${device_id})`);
-    ping(c, device_id, "/log", `Installed firmware ${otaVersion}`);
-  } else if (otaStatus === "rolled_back" && validOtaVersion) {
-    otaAt = new Date().toISOString();
-    console.log(`Device rolled back firmware ${otaVersion}: ${name} (${device_id})`);
-    ping(c, device_id, "/failure", `Firmware ${otaVersion} failed and was rolled back`);
   } else {
     otaStatus = undefined;
     otaVersion = undefined;
   }
 
-  // Installing an update (and the reboot that triggers a rollback) reboots
-  // through the watchdog, which the OTA status above already reports.
-  if (watchdogCausedReboot && !otaStatus) {
-    console.log(`Device reboot caused by watchdog: ${name} (${device_id})`);
-    ping(c, device_id, "/failure", "Watchdog caused reboot");
-  } else if (!otaStatus) {
-    console.log(`Device booted: ${name} (${device_id})`);
-    ping(c, device_id, "/log", "Device booted");
-  }
-
+  let device: BoardLabel = { id: "unknown", name: "unknown", healthcheck_url: null };
+  let failure: Error | undefined;
   if (device_id) {
     const now = new Date().toISOString();
-    await board(c.env).updateDevice(device_id, {
-      saved_state_writes,
-      last_seen: now,
-      booted_at: now,
-      firmware_version: firmwareVersion,
-      ota_status: otaStatus,
-      ota_version: otaVersion,
-      ota_at: otaAt,
-    });
+    device = { id: device_id, name: device_id, healthcheck_url: null };
+    try {
+      device = await board(c.env).updateDevice(device_id, {
+        saved_state_writes,
+        last_seen: now,
+        booted_at: now,
+        firmware_version: firmwareVersion,
+        ota_status: otaStatus,
+        ota_version: otaVersion,
+        ota_at: otaAt,
+      });
+    } catch (error) {
+      // Still log the boot below, then fail the request. Without the board's
+      // record there's no check to ping: its check notices it gone quiet
+      failure =
+        error instanceof Error ? error : new Error("Couldn't record the boot", { cause: error });
+    }
   } else {
     console.log("Warning: Ignoring device update without a device_id");
+  }
+  const { name } = device;
+  // Without the board's record (the update failed) there's no check to ping,
+  // rather than a warning that the record has none
+  const report = (path: "/log" | "/failure", data: string) => {
+    if (failure === undefined) {
+      ping(c, device, path, data);
+    }
+  };
+
+  if (otaStatus === "updated") {
+    console.log(`Device installed firmware ${otaVersion}: ${name} (${device_id})`);
+    report("/log", `Installed firmware ${otaVersion}`);
+  } else if (otaStatus === "rolled_back") {
+    console.log(`Device rolled back firmware ${otaVersion}: ${name} (${device_id})`);
+    report("/failure", `Firmware ${otaVersion} failed and was rolled back`);
+  } else if (watchdogCausedReboot) {
+    // Installing an update (and the reboot that triggers a rollback) reboots
+    // through the watchdog, which the OTA status above already reports.
+    console.log(`Device reboot caused by watchdog: ${name} (${device_id})`);
+    report("/failure", "Watchdog caused reboot");
+  } else {
+    console.log(`Device booted: ${name} (${device_id})`);
+    report("/log", "Device booted");
+  }
+  if (failure !== undefined) {
+    throw failure;
   }
 
   return c.body(null, 204);
@@ -265,11 +279,12 @@ app.get("/firmware/latest", async (c) => {
   return c.text(info.version);
 });
 
-// The image is AES encrypted with the boards' key, so it's safe to serve
-// publicly.
+// Boards check the image's signature (or, before signed images, decrypt it
+// with their AES key), so it's safe to serve publicly. `slot` is the A/B bootloader's slot the board installs into (see
+// firmware.ts).
 app.get("/firmware/image", async (c) => {
   const deviceId = c.req.query("device_id");
-  const firmware = await board(c.env).getFirmwareImage();
+  const { firmware, board: device } = await board(c.env).getFirmwareImage(deviceId);
 
   if (!firmware) {
     return c.body(null, 404);
@@ -278,13 +293,23 @@ app.get("/firmware/image", async (c) => {
   if (c.req.query("target_version") !== firmware.version) {
     return c.body(null, 409);
   }
+  const slot = c.req.query("slot");
+  const image = slotImage(new Uint8Array(firmware.image), slot);
+  if (!image) {
+    return c.body(null, 404);
+  }
 
+  const into = slot === "b" ? "slot B" : "slot A";
   console.log(
-    `Device ${getDeviceName(deviceId)} (${deviceId}) downloading firmware ${firmware.version}`,
+    `Device ${device.name} (${device.id}) downloading firmware ${firmware.version} for ${into}`,
   );
-  ping(c, deviceId, "/log", `Downloading firmware ${firmware.version}`);
+  ping(c, device, "/log", `Downloading firmware ${firmware.version}`);
 
-  return c.body(firmware.image, 200, { "Content-Type": "application/octet-stream" });
+  // The firmware needs the length up front
+  return c.body(image, 200, {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": String(image.byteLength),
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -371,9 +396,7 @@ async function getState(env: Env): Promise<BoardState> {
     // RPC types widen the tuple to string[]; getLines() always returns six.
     lines: isLines(lines) ? lines : [...EMPTY_LINES],
     screens,
-    devices: devices
-      .map((device) => ({ ...device, name: getDeviceName(device.id) }))
-      .toSorted((a, b) => deviceSortIndex(a.id) - deviceSortIndex(b.id)),
+    devices,
     firmware,
   };
 }
@@ -431,9 +454,98 @@ app.get("/api/screens/:id{[0-9]+}", requireViewer, async (c) => {
   });
 });
 
-// Upload the OTA image (build/ehymnboard_fota_image_encrypted.bin) and its
-// version (build/firmware_version.txt). Every board running a different
-// version installs it.
+// Board records (see boards.ts): admins only.
+
+/**
+ * Sets a board up (the admin's "Set up a board", over Web Serial): makes its
+ * record, or renames it, and answers a new secret for the page to write to
+ * the board. The board's old secret, if it had one, stops working.
+ */
+app.post("/api/boards", requireAdmin, async (c) => {
+  const body: unknown = await c.req.json().catch(() => undefined);
+  const id = field(body, "id");
+  const name = typeof field(body, "name") === "string" ? String(field(body, "name")).trim() : "";
+  if (typeof id !== "string" || !BOARD_ID_PATTERN.test(id)) {
+    return c.text("Expected a board id: 16 hex digits, in capitals\n", 400);
+  }
+  if (name === "" || name.length > MAX_BOARD_NAME) {
+    return c.text(`A board's name is 1 to ${MAX_BOARD_NAME} characters\n`, 400);
+  }
+  const secret = await board(c.env).setUpBoard(id, name);
+  console.log(`Board ${id} set up by ${c.get("viewer").email}`);
+  return c.json({ secret }, 201);
+});
+
+/** Renames a board or changes its healthchecks.io check (null for none). */
+app.patch("/api/boards/:id", requireAdmin, async (c) => {
+  const body: unknown = await c.req.json().catch(() => undefined);
+  const changes: { name?: string; healthcheck_url?: string | null } = {};
+  const name = field(body, "name");
+  if (name !== undefined) {
+    if (typeof name !== "string" || name.trim() === "" || name.trim().length > MAX_BOARD_NAME) {
+      return c.text(`A board's name is 1 to ${MAX_BOARD_NAME} characters\n`, 400);
+    }
+    changes.name = name.trim();
+  }
+  const url = field(body, "healthcheck_url");
+  if (url !== undefined) {
+    if (url !== null && typeof url !== "string") {
+      return c.text("Expected a URL or null\n", 400);
+    }
+    const error = url === null ? undefined : healthcheckUrlError(url);
+    if (error !== undefined) {
+      return c.text(`${error}\n`, 400);
+    }
+    changes.healthcheck_url = url;
+  }
+  const id = c.req.param("id");
+  if (!(await board(c.env).updateBoard(id, changes))) {
+    return c.notFound();
+  }
+  // Not the check's URL: anyone with it could ping the check
+  console.log(
+    `Board ${id}'s ${Object.keys(changes).join(", ")} changed by ${c.get("viewer").email}`,
+  );
+  return c.json(await getState(c.env));
+});
+
+/**
+ * Forgets a board's secret, if it has one, and lets the board enroll the next
+ * one it sends within the hour ("Let it enroll", or "Reset secret" to undo a
+ * wrong enrollment). Closes its socket, so it reconnects to enroll.
+ */
+app.post("/api/boards/:id/reset-secret", requireAdmin, async (c) => {
+  const id = c.req.param("id");
+  if (!(await board(c.env).resetSecret(id))) {
+    return c.notFound();
+  }
+  console.log(`Board ${id}'s secret reset by ${c.get("viewer").email}`);
+  return c.json(await getState(c.env));
+});
+
+/** Removes a board: it's refused from now on, and leaves the Hymn Boards page. */
+app.delete("/api/boards/:id", requireAdmin, async (c) => {
+  const id = c.req.param("id");
+  if (!(await board(c.env).deleteBoard(id))) {
+    return c.notFound();
+  }
+  console.log(`Board ${id} removed by ${c.get("viewer").email}`);
+  return c.json(await getState(c.env));
+});
+
+/** A JSON body's field, if the body is an object. */
+function field(body: unknown, key: string): unknown {
+  if (typeof body !== "object" || body === null) {
+    return undefined;
+  }
+  const entries: [string, unknown][] = Object.entries(body);
+  return entries.find(([name]) => name === key)?.[1];
+}
+
+// Upload the OTA bundle (build/ehymnboard_ota_bundle.bin, or a single image
+// from a build before the A/B bootloader; see firmware.ts) and its version
+// (build/firmware_version.txt). Every board running a different version
+// installs it.
 app.post("/firmware", requireAdmin, async (c) => {
   const form = await c.req.parseBody();
   const version = typeof form.version === "string" ? form.version.trim() : "";
@@ -448,19 +560,42 @@ app.post("/firmware", requireAdmin, async (c) => {
   }
 
   const data = await image.arrayBuffer();
-  if (data.byteLength === 0) {
-    return c.text("Image is empty\n", 400);
-  }
-  if (data.byteLength % FIRMWARE_PAGE_SIZE !== 0) {
-    return c.text(`Image size must be a multiple of ${FIRMWARE_PAGE_SIZE} bytes\n`, 400);
-  }
-  if (data.byteLength > FIRMWARE_MAX_SIZE) {
-    return c.text(`Image is larger than ${FIRMWARE_MAX_SIZE} bytes\n`, 400);
+  const error = uploadError(new Uint8Array(data));
+  if (error) {
+    return c.text(`${error}\n`, 400);
   }
 
   const info = await board(c.env).saveFirmware(version, data);
   console.log(`Firmware ${version} uploaded (${info.size} bytes) by ${c.get("viewer").email}`);
   return c.text(`Uploaded firmware ${version}\n`, 201);
+});
+
+// The newest firmware releases on GitHub (releases.ts), to install one
+app.get("/api/releases", requireAdmin, async (c) => {
+  const releases = await listReleases(c.env);
+  return typeof releases === "string" ? c.text(`${releases}\n`, 502) : c.json(releases);
+});
+
+// Offers a GitHub release's firmware to the boards, as uploading it would,
+// once its images are checked against the release key
+app.post("/api/releases/install", requireAdmin, async (c) => {
+  const body: unknown = await c.req.json().catch(() => null);
+  const tag = field(body, "tag");
+  if (typeof tag !== "string" || tag === "") {
+    return c.text("Missing tag\n", 400);
+  }
+  const found = await fetchRelease(c.env, tag);
+  if (typeof found === "string") {
+    return c.text(`${found}\n`, 422);
+  }
+  const info = await board(c.env).installRelease(found.version, found.bundle.buffer, tag);
+  if (typeof info === "string") {
+    return c.text(`${info}\n`, 409);
+  }
+  console.log(
+    `Firmware ${info.version} (${info.size} bytes) installed from release ${tag} by ${c.get("viewer").email}`,
+  );
+  return c.json(await getState(c.env));
 });
 
 // Everything else is the React admin, served from static assets. It holds

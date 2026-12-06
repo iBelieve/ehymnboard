@@ -39,7 +39,7 @@
 struct altcp_pcb *tls_new_connection(void *host, u8_t ip_type);
 
 // For httpc_connection_t::altcp_allocator and WsClient: TLS connections to
-// SERVER_HOST
+// server_host() (config_store.h)
 altcp_allocator_t *server_tls_allocator();
 
 // Keeps the TLS session of an established connection so the next connection

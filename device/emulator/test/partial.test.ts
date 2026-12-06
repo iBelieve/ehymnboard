@@ -25,7 +25,14 @@ import { test } from "node:test";
 import { PARTIAL_REFRESH_MS, RAM_BYTES, ROW_BYTES } from "../src/epaper.ts";
 import { packPixelRuns } from "../../../web/src/shared/pixel-runs.ts";
 import type { Emulator } from "../src/emulator.ts";
-import { assertHeapHeadroom, assertNoPanelFaults, boot, waitForFirstImages } from "./helpers.ts";
+import { OtaBuild } from "../src/ota-image.ts";
+import {
+  assertHeapHeadroom,
+  assertNoPanelFaults,
+  boot,
+  FIRMWARE,
+  waitForFirstImages,
+} from "./helpers.ts";
 
 const FULL = 0xf7;
 const PARTIAL = 0xcf;
@@ -237,6 +244,23 @@ test("doesn't mix full and partial updates in a round, though each panel has its
   assertNoPanelFaults(emu);
 });
 
+test("a panel that failed to draw doesn't make the other panels' updates full", () => {
+  const { emu } = bootPartial();
+  emu.board.panels[1].unresponsive = true;
+  const failed = emu.serial.length;
+  emu.server.setImageBody(2, `h${++version}-2`, hymn(version));
+  emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, failed);
+  // Screen 2 is left alone until its own lines change, so screen 1 still
+  // updates partially, on its own
+  const before = emu.displays.length;
+  assert.equal(change(emu, 1), PARTIAL);
+  assert.equal(emu.displays.length, before + 1);
+  emu.board.panels[1].unresponsive = false;
+  assert.equal(change(emu, 2), FULL);
+  assert.equal(change(emu, 2), PARTIAL);
+  assertNoPanelFaults(emu);
+});
+
 /**
  * Boots, gives screen 2 four partial updates, so its next is its fifth, then
  * changes screen 1 and waits until the board is downloading it, mid-round.
@@ -334,12 +358,18 @@ test("is off unless the server turns it on, and a reboot starts with full update
   assertNoPanelFaults(emu);
 });
 
-test("keeps enough heap for TLS with busy screens near the budget", () => {
+/** Boots with partial refresh on, and busy images held for all three panels. */
+function bootHoldingBusyImages() {
   const { emu } = bootPartial();
   // Each panel's image is kept in turn, so all three are held by the end
   for (let round = 0; round < 3; round++) {
     for (const screen of [1, 2, 3]) change(emu, screen, busy);
   }
+  return emu;
+}
+
+test("keeps enough heap for TLS with busy screens near the budget", () => {
+  const emu = bootHoldingBusyImages();
   const kept = [
     ...emu.serial.matchAll(/kept for partial refresh \(\d+ bytes packed, (\d+) in all\)/g),
   ];
@@ -354,4 +384,17 @@ test("keeps enough heap for TLS with busy screens near the budget", () => {
   assert.equal(change(emu, 3, huge), PARTIAL);
   assertHeapHeadroom(emu);
   assertNoPanelFaults(emu);
+});
+
+test("keeps enough heap for an OTA update with busy screens near the budget", () => {
+  const emu = bootHoldingBusyImages();
+  // The update's check and download run over TLS with all three images held
+  const build = new OtaBuild(FIRMWARE);
+  const next = build.nextVersion("ota2");
+  const at = emu.serial.length;
+  emu.server.setFirmware({ version: next, images: build.imagesFor(next) });
+  emu.waitForSerial("OTA: downloaded and verified", 600_000, at);
+  emu.waitForSerial("TLS: heap", 1_000, at);
+  assertHeapHeadroom(emu);
+  emu.waitForSerial(`Firmware version: ${next}`, 120_000, at);
 });

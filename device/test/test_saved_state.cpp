@@ -1,3 +1,4 @@
+#include "http_headers.h"
 #include "state.h"
 
 #include <cstring>
@@ -96,37 +97,32 @@ TEST(SavedState, InitialStateHasNoOtaHistory)
     EXPECT_EQ(state.rejected_version(), "");
 }
 
-TEST(SavedState, WithOtaKeepsEtagsAndCountsWrites)
+// The OTA notes that firmware from before the A/B bootloader saves
+static SavedState with_ota(SavedState state, const std::string &attempted, const std::string &rejected)
 {
-    const SavedState first;
-    const SavedState second(&first, "aaa", "bbb", "ccc");
-
-    const auto third = second.with_ota("v2", "v1");
-
-    EXPECT_EQ(third.write_count, 3);
-    EXPECT_STREQ(third.etag1, "aaa");
-    EXPECT_STREQ(third.etag2, "bbb");
-    EXPECT_STREQ(third.etag3, "ccc");
-    EXPECT_EQ(third.attempted_version(), "v2");
-    EXPECT_EQ(third.rejected_version(), "v1");
+    std::memset(state.ota_attempted_version, 0, sizeof(state.ota_attempted_version));
+    std::memset(state.ota_rejected_version, 0, sizeof(state.ota_rejected_version));
+    attempted.copy(state.ota_attempted_version, sizeof(state.ota_attempted_version) - 1);
+    rejected.copy(state.ota_rejected_version, sizeof(state.ota_rejected_version) - 1);
+    return state;
 }
 
-TEST(SavedState, ScreenUpdateKeepsOtaHistory)
+RC_GTEST_PROP(SavedState, ScreenUpdateCarriesOverOlderFirmwaresOtaNotes, ())
 {
-    const auto first = SavedState().with_ota("v2", "v1");
+    // pico_fota_bootloader may roll this firmware back, and the older one
+    // reads them to reject it
+    const auto version = [] {
+        return rc::gen::container<std::string>(*rc::gen::inRange<std::size_t>(0, OTA_VERSION_SIZE),
+                                               rc::gen::inRange('0', 'z'));
+    };
+    const auto attempted = *version();
+    const auto rejected = *version();
+    const auto first = with_ota(SavedState(), attempted, rejected);
 
     const SavedState second(&first, "aaa", "", "");
 
-    EXPECT_EQ(second.attempted_version(), "v2");
-    EXPECT_EQ(second.rejected_version(), "v1");
-}
-
-TEST(SavedState, RejectsOversizedVersion)
-{
-    const SavedState state;
-
-    EXPECT_THROW(state.with_ota(std::string(OTA_VERSION_SIZE, 'a'), ""), std::logic_error);
-    EXPECT_THROW(state.with_ota("", std::string(OTA_VERSION_SIZE, 'a')), std::logic_error);
+    RC_ASSERT(second.attempted_version() == attempted);
+    RC_ASSERT(second.rejected_version() == rejected);
 }
 
 TEST(SavedState, UnterminatedFlashStringsAreCut)
@@ -134,32 +130,41 @@ TEST(SavedState, UnterminatedFlashStringsAreCut)
     // Corrupt flash with no terminators reads as the longest string that fits
     SavedState state;
     std::memset(state.ota_attempted_version, 'a', sizeof(state.ota_attempted_version));
-    std::memset(state.etag1, 'b', sizeof(state.etag1));
 
     EXPECT_EQ(state.attempted_version(), std::string(OTA_VERSION_SIZE - 1, 'a'));
-    EXPECT_EQ(state.with_ota("", "").etag1, std::string(sizeof(state.etag1) - 1, 'b'));
+    EXPECT_EQ(SavedState(&state, "", "", "").attempted_version(), std::string(OTA_VERSION_SIZE - 1, 'a'));
 }
 
-RC_GTEST_PROP(SavedState, RoundTripsAnyVersionThatFits, ())
+TEST(SavedState, UnterminatedEtagsAreCut)
 {
-    const auto version = [] {
-        return rc::gen::container<std::string>(*rc::gen::inRange<std::size_t>(0, OTA_VERSION_SIZE),
-                                               rc::gen::inRange('0', 'z'));
-    };
-    const auto attempted = *version();
-    const auto rejected = *version();
+    // As a program cut short leaves them: erased flash after the header
+    SavedState state;
+    std::memset(state.etag1, 0xFF, sizeof(state.etag1));
+    std::memset(state.etag2, 'b', sizeof(state.etag2));
+    std::memset(state.etag3, 0xFF, sizeof(state.etag3));
 
-    const auto next = SavedState().with_ota(attempted, rejected);
+    const auto etags = state.etags();
 
-    RC_ASSERT(next.attempted_version() == attempted);
-    RC_ASSERT(next.rejected_version() == rejected);
+    EXPECT_EQ(etags[0], std::string(MAX_ETAG_LENGTH, '\xFF'));
+    EXPECT_EQ(etags[1], std::string(MAX_ETAG_LENGTH, 'b'));
+    EXPECT_EQ(etags[2], std::string(MAX_ETAG_LENGTH, '\xFF'));
+    // Each fits the next save
+    EXPECT_STREQ(SavedState(&state, etags[0], etags[1], etags[2]).etag2, std::string(MAX_ETAG_LENGTH, 'b').c_str());
+}
+
+TEST(SavedState, EtagsReadsTheThreeFields)
+{
+    const SavedState first;
+    const SavedState state(&first, "aaa", "", "!ccc");
+
+    EXPECT_EQ(state.etags(), (std::array<std::string, 3>{"aaa", "", "!ccc"}));
 }
 
 TEST(SavedState, ResetKeepsOtaHistoryFromAnotherLayout)
 {
     // A rolled back update that saved a newer layout must still be rejected
     const SavedState first;
-    auto newer = SavedState(&first, "aaa", "bbb", "ccc").with_ota("v3", "v1");
+    auto newer = with_ota(SavedState(&first, "aaa", "bbb", "ccc"), "v3", "v1");
     newer.version = STATE_VERSION + 1;
 
     const auto state = newer.reset();
@@ -181,4 +186,55 @@ TEST(SavedState, ResetDropsWhatALayoutWithoutOtaHasThere)
 
     EXPECT_EQ(state.attempted_version(), "");
     EXPECT_EQ(state.rejected_version(), "");
+}
+
+TEST(GaveUp, KeepsTheStartOfAnEtagAndMatchesOnlyThatImage)
+{
+    const std::string etag(MAX_ETAG_LENGTH, 'a');
+    const auto gave_up = gave_up_on(etag);
+    EXPECT_EQ(gave_up.size(), MAX_ETAG_LENGTH - 1);
+    EXPECT_TRUE(is_gave_up(gave_up, etag));
+    EXPECT_FALSE(is_gave_up(gave_up, std::string(MAX_ETAG_LENGTH, 'b')));
+    EXPECT_FALSE(is_gave_up("", ""));
+    EXPECT_FALSE(is_gave_up("", "abc"));
+    EXPECT_TRUE(is_gave_up(gave_up_on("abc"), "abc"));
+    EXPECT_FALSE(is_gave_up(gave_up_on("ab"), "abc"));
+}
+
+TEST(GaveUp, SavedEtagHoldsTheShownEtagOrTheMarkedGaveUpOne)
+{
+    EXPECT_EQ(saved_etag("abc", ""), "abc");
+    EXPECT_EQ(saved_etag("", "def"), "!def");
+    std::string shown = "x";
+    std::string gave_up = "y";
+    load_saved_etag("abc", shown, gave_up);
+    EXPECT_EQ(shown, "abc");
+    EXPECT_EQ(gave_up, "");
+    load_saved_etag("!def", shown, gave_up);
+    EXPECT_EQ(shown, "");
+    EXPECT_EQ(gave_up, "def");
+    load_saved_etag("", shown, gave_up);
+    EXPECT_EQ(shown, "");
+    EXPECT_EQ(gave_up, "");
+}
+
+RC_GTEST_PROP(GaveUp, ASavedEtagFitsAndLoadsBack, ())
+{
+    const auto shown = *etag();
+    const auto image = *etag();
+    const auto gave_up = shown.empty() ? gave_up_on(image) : std::string();
+    const auto saved = saved_etag(shown, gave_up);
+    RC_ASSERT(saved.size() <= MAX_ETAG_LENGTH);
+    // Fits the saved state's field
+    const SavedState first;
+    const SavedState state(&first, saved, "", "");
+    std::string loaded_shown;
+    std::string loaded_gave_up;
+    load_saved_etag(state.etag1, loaded_shown, loaded_gave_up);
+    RC_ASSERT(loaded_shown == shown);
+    RC_ASSERT(loaded_gave_up == gave_up);
+    if (!gave_up.empty())
+    {
+        RC_ASSERT(is_gave_up(loaded_gave_up, image));
+    }
 }

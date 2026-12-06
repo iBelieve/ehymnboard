@@ -19,5 +19,12 @@
 #pragma once
 
 #include <map>
+#include <vector>
+
+#include "device_config.h"
 
 void setup_wifi();
+
+// The networks the firmware was built with (secrets.h), if it was built with
+// any (EHYMNBOARD_BUILD_NETWORKS)
+std::vector<device_config::Network> build_networks();

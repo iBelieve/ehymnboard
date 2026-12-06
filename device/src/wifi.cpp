@@ -20,14 +20,36 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "config_store.h"
+#include "console.h"
 #include "long_watchdog.h"
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
-#include "secrets.h"
 #include "utils.h"
+
+// The build's networks, for a board whose config has none. A build without
+// them (EHYMNBOARD_BUILD_NETWORKS off) joins only the networks in the board's
+// config.
+#ifdef EHYMNBOARD_BUILD_NETWORKS
+#include "secrets.h"
+#else
+static const std::map<std::string, std::string> WIFI_SSIDS;
+#endif
+
+std::vector<device_config::Network> build_networks()
+{
+    std::vector<device_config::Network> networks;
+    networks.reserve(WIFI_SSIDS.size());
+    for (const auto &[ssid, passphrase] : WIFI_SSIDS)
+    {
+        networks.push_back({ssid, passphrase});
+    }
+    return networks;
+}
 
 namespace
 {
@@ -62,7 +84,7 @@ class WiFiScan
         while (cyw43_wifi_scan_active(&cyw43_state))
         {
             printf(" -> Waiting for scan to complete...\n");
-            sleep_ms(1000);
+            console_sleep_ms(1000);
         }
 
         std::sort(results.begin(), results.end(), [](const WiFiScanResult &a, const WiFiScanResult &b) {
@@ -123,6 +145,108 @@ int on_wifi_scan_complete(void *env, const cyw43_ev_scan_result_t *result)
     return 0;
 }
 
+// The passphrase of a network the board may join, if it's one: the config's
+// networks, or the build's if the config has none
+std::optional<std::string> passphrase_for(const std::string &ssid)
+{
+    const auto &networks = board_config().networks;
+    if (!networks.empty())
+    {
+        const auto network = std::find_if(networks.begin(), networks.end(),
+                                          [&ssid](const device_config::Network &n) { return n.ssid == ssid; });
+        if (network == networks.end())
+        {
+            return std::nullopt;
+        }
+        return network->passphrase;
+    }
+    const auto entry = WIFI_SSIDS.find(ssid);
+    if (entry == WIFI_SSIDS.end())
+    {
+        return std::nullopt;
+    }
+    return entry->second;
+}
+
+// Joins an access point as cyw43_arch_wifi_connect_bssid_timeout_ms() does,
+// but takes console commands while it waits
+int join(const std::string &ssid, const uint8_t *bssid, const std::string &passphrase, uint32_t timeout_ms)
+{
+    const auto until = make_timeout_time_ms(timeout_ms);
+    int err = cyw43_arch_wifi_connect_bssid_async(ssid.c_str(), bssid, passphrase.c_str(), CYW43_AUTH_WPA2_AES_PSK);
+    while (err == 0)
+    {
+        const int status = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
+        if (status == CYW43_LINK_UP)
+        {
+            return PICO_OK;
+        }
+        if (status == CYW43_LINK_BADAUTH)
+        {
+            return PICO_ERROR_BADAUTH;
+        }
+        if (status == CYW43_LINK_FAIL)
+        {
+            return PICO_ERROR_CONNECT_FAILED;
+        }
+        if (time_reached(until))
+        {
+            return PICO_ERROR_TIMEOUT;
+        }
+        // No network (yet): keep trying, as the SDK does
+        if (status == CYW43_LINK_NONET)
+        {
+            err = cyw43_arch_wifi_connect_bssid_async(ssid.c_str(), bssid, passphrase.c_str(), CYW43_AUTH_WPA2_AES_PSK);
+        }
+        console_sleep_ms(10);
+    }
+    return err;
+}
+
+void report_join_failure(const std::string &ssid, int res)
+{
+    switch (res)
+    {
+    case PICO_ERROR_BADAUTH:
+        printf("- Bad auth for %s\n", ssid.c_str());
+        break;
+    case PICO_ERROR_TIMEOUT:
+        printf("- Timeout connecting to %s\n", ssid.c_str());
+        break;
+    case PICO_ERROR_CONNECT_FAILED:
+        printf("- Connection failed for %s\n", ssid.c_str());
+        break;
+    default:
+        printf("- Unknown error connecting to %s: %d\n", ssid.c_str(), res);
+        break;
+    }
+}
+
+// Tries an access point a few times; returns whether the board joined it
+bool try_access_point(const WiFiScanResult &result, const std::string &passphrase)
+{
+    // Never the passphrase: the log goes to whoever's at the USB port
+    printf("Trying to connect to SSID %s (MAC %02x:%02x:%02x:%02x:%02x:%02x)\n", result.ssid.c_str(), result.bssid[0],
+           result.bssid[1], result.bssid[2], result.bssid[3], result.bssid[4], result.bssid[5]);
+
+    for (int i = 0; i < 5; i++)
+    {
+        long_watchdog_update();
+
+        const int res = join(result.ssid, result.bssid, passphrase, 30000);
+        if (res == PICO_OK)
+        {
+            printf("- Connected to %s\n", result.ssid.c_str());
+            return true;
+        }
+        report_join_failure(result.ssid, res);
+
+        console_sleep_ms(1000);
+        printf("- Retrying connection...\n");
+    }
+    return false;
+}
+
 } // namespace
 
 void setup_wifi()
@@ -146,53 +270,18 @@ void setup_wifi()
 
         bool found_ssid = false;
 
+        // Each time round, so networks added over the console meanwhile count
         for (const auto &result : wifi_scan.results)
         {
-            const auto entry = WIFI_SSIDS.find(result.ssid);
-
-            if (entry != WIFI_SSIDS.end())
+            const auto passphrase = passphrase_for(result.ssid);
+            if (!passphrase)
             {
-                found_ssid = true;
-
-                auto ssid = entry->first.c_str();
-                auto password = entry->second.c_str();
-
-                printf("Trying to connect to SSID %s (MAC %02x:%02x:%02x:%02x:%02x:%02x) with password %s\n", ssid,
-                       result.bssid[0], result.bssid[1], result.bssid[2], result.bssid[3], result.bssid[4],
-                       result.bssid[5], password);
-
-                for (int i = 0; i < 5; i++)
-                {
-                    long_watchdog_update();
-
-                    const int res = cyw43_arch_wifi_connect_bssid_timeout_ms(ssid, result.bssid, password,
-                                                                             CYW43_AUTH_WPA2_AES_PSK, 30000);
-
-                    if (res == PICO_OK)
-                    {
-                        printf("- Connected to %s\n", ssid);
-                        return;
-                    }
-                    else if (res == PICO_ERROR_BADAUTH)
-                    {
-                        printf("- Bad auth for %s\n", ssid);
-                    }
-                    else if (res == PICO_ERROR_TIMEOUT)
-                    {
-                        printf("- Timeout connecting to %s\n", ssid);
-                    }
-                    else if (res == PICO_ERROR_CONNECT_FAILED)
-                    {
-                        printf("- Connection failed for %s\n", ssid);
-                    }
-                    else
-                    {
-                        printf("- Unknown error connecting to %s: %d\n", ssid, res);
-                    }
-
-                    sleep_ms(1000);
-                    printf("- Retrying connection...\n");
-                }
+                continue;
+            }
+            found_ssid = true;
+            if (try_access_point(result, *passphrase))
+            {
+                return;
             }
         }
 
@@ -200,15 +289,12 @@ void setup_wifi()
 
         if (found_ssid)
         {
-            printf("All attempts to connect to known SSIDs failed. Sleeping "
-                   "for 30s "
-                   "then rescanning...\n");
-            sleep_ms(30 * 1000);
+            printf("All attempts to connect to known SSIDs failed. Sleeping for 30s then rescanning...\n");
         }
         else
         {
             printf("No known SSIDs found. Sleeping for 30s then rescanning...\n");
-            sleep_ms(30 * 1000);
         }
+        console_sleep_ms(30 * 1000);
     }
 }

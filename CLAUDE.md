@@ -25,13 +25,16 @@ while and count `emu.displays`, check this; keep them doing so.
 
 One GitHub Actions workflow, `.github/workflows/ci.yml`, runs every check on
 every push to master and every pull request, with no path filters, as
-parallel jobs. The firmware is built once (the `firmware` job); the emulator,
-Autobahn and e2e jobs download it as an artifact. The `All green` job passes
+parallel jobs. The test firmware is built once (the `firmware` job); the
+emulator, Autobahn and e2e jobs download it as an artifact. The `All green` job passes
 only if every other job did and is the one required status check, so a new job needs no
 branch protection change, only a line in its `needs` (a step there fails if a
 job is missing). `check-pico-sdk.yml` is a separate weekly job, and
 `check-tls-roots.yml` a daily one (the live server's certificate chain
 against the roots the boards trust; it also runs when they change).
+`release.yml` builds, signs and attaches the firmware when a GitHub release
+is published (`device/README.md`, "Releases"); CI's `release-build` job
+builds a release on every change, with a key made for the run.
 Firmware builds in CI go through `.github/actions/build-firmware`, which pins
 the Pico SDK and Arm toolchain. **The device build treats all compiler
 warnings as errors in CI** (`-Wall -Wextra` plus `-DWERROR=ON`), so fix
@@ -85,8 +88,9 @@ All checks below must pass; run them locally before committing.
   (CI checks with `--dry-run --Werror`; clang-format is a uv dev dependency)
 - Build: configure with `-DWERROR=ON` and build; needs pico-sdk 2.3.1 and
   arm-none-eabi-gcc 15.2.Rel1 (the VS Code Pico extension installs both under
-  `~/.pico-sdk`), the `lib/pico_fota_bootloader` submodule, `uv sync` (the
-  OTA image encryption uses pycryptodome from the uv env) and
+  `~/.pico-sdk`), the `lib/pico_fota_bootloader` submodule (built only for
+  the emulator's test of moving boards off it), `uv sync` (the OTA image
+  signing uses pycryptodome from the uv env) and
   `secrets.cmake` (copy `secrets.example.cmake`, as CI does)
 - clang-tidy: `uv run clang-tidy` (a uv dev dependency), config in
   `device/.clang-tidy`, all findings are errors; runs against the build's
@@ -98,6 +102,16 @@ All checks below must pass; run them locally before committing.
   with GoogleTest + RapidCheck under ASan/UBSan:
   `cmake -S test -B build-test -G Ninja -DCOVERAGE=ON && ninja -C build-test && ctest --test-dir build-test`.
   New pure source files go in both `CMakeLists.txt` and `test/CMakeLists.txt`.
+- OTA: an A/B bootloader of this project's own (`src/bootloader_main.cpp`;
+  the boot record logic, `src/boot_control.*`, is host tested with simulated
+  power cuts) runs the firmware in place from slot A or B, so the firmware is
+  linked twice (`ehymnboard` for A, `ehymnboard_b`) and a release is the
+  bundle `ehymnboard_ota_bundle.bin`, its images signed with the release
+  key (`certs/ota-signing.pub.pem`; test builds use `certs/test/`'s), or
+  `ehymnboard_ota_bridge_bundle.bin`, sealed with the old AES key for
+  boards from before signing. The firmware also carries the
+  bootloader, to replace pico_fota_bootloader on boards still on it
+  (`src/bootloader_install.h`). See `device/README.md`
 - Coverage and CRAP: `uv run gcovr --root . --filter 'src/' --object-directory build-test --exclude-throw-branches --cobertura build-test/coverage.xml --fail-under-line 90`
   then `uv run python ../tools/crap.py --coverage build-test/coverage.xml <host-tested src files>`
 - Complexity: `uv run lizard --CCN 15 --length 150 --arguments 7 --warnings_only src test`
@@ -105,8 +119,8 @@ All checks below must pass; run them locally before committing.
 - Python: deps managed by uv (`uv add --dev`, never hand-edit pins; CI runs
   `uv lock --check`); `uv run ruff check . ../tools`,
   `uv run ruff format --check . ../tools`, `uv run vulture` and
-  `uv run pytest ../tools` (`tools/` is the CRAP checker, linted and tested
-  from here)
+  `uv run pytest ../tools` (`tools/` is the CRAP checker and the release
+  check, linted and tested from here)
 - Emulator (`device/emulator/`, TypeScript run directly by Node, no build
   step): `pnpm install` (installs the workspace), then `pnpm run typecheck`
   (tsc 7), `pnpm run lint` (oxlint with type-aware rules via tsrs, all
@@ -143,15 +157,18 @@ All checks below must pass; run them locally before committing.
   `hymnboard`; see `web/README.md`, "Feature flags"), evaluated per board in
   `src/worker/flags.ts`. Locally the store starts empty, so every flag is off
   until made in it: the Worker tests make flags through its admin API
-  (`test/websocket.test.ts`), and the e2e tests' server makes `partial-refresh`
+  (`test/flagship.ts`), and the e2e tests' server makes `partial-refresh`
   on for every board
 - Don't change the device endpoints' paths, query parameters or response
   bytes (`/images/N` answers raw, or packed as pixel runs with `packed=1`, the
   format in `device/src/shown_images.h`, which the boards draw from), or the
   `/ws` messages (`state` and its `partial` option, `ping`/`pong`,
-  `shown`, `redraw`, close codes): the firmware hard-codes them. The rasterizer is checked bit for bit
-  against reference screens in `test/fixtures/render/` (`test/render.test.ts`);
-  regenerate them only after a deliberate rendering change, with
+  `shown`, `redraw`, close codes): the firmware hard-codes them. `/firmware/image`
+  without `slot` must keep serving slot A's image (a single upload's whole
+  image): boards still on pico_fota_bootloader send no `slot`. The rasterizer
+  is checked bit for bit against reference screens in `test/fixtures/render/`
+  (`test/render.test.ts`); regenerate them only after a deliberate rendering
+  change, with
   `UPDATE_RENDER_FIXTURES=1 pnpm vitest run --silent=false test/render.test.ts`
   in `web/`, and look at the screens it wrote before committing them
 

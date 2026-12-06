@@ -13,6 +13,7 @@ import {
 } from "../src/worker/hymn-board";
 import { PARTIAL_REFRESH_FLAG } from "../src/worker/flags";
 import { REDRAW_HOUR, localHour } from "../src/worker/redraw";
+import { deleteFlag, setBoardFlag } from "./flagship";
 import { type Ping, recordPings } from "./healthchecks";
 import { signInAsAdmin } from "./signIn";
 
@@ -485,48 +486,6 @@ function zoneWhereItIs(hour: number): string {
   throw new Error(`no zone where it's ${hour}`);
 }
 
-/** What the tests use of miniflare's admin API for its local Flagship store. */
-type FlagshipAdmin = {
-  putFlag(flag: {
-    key: string;
-    enabled: boolean;
-    variations: Record<string, boolean>;
-    default_variation: string;
-    rules: {
-      priority: number;
-      conditions: { attribute: string; operator: string; value: string[] }[];
-      serve_variation: string;
-    }[];
-  }): Promise<unknown>;
-  deleteFlag(key: string): Promise<void>;
-};
-
-// An RPC stub: its methods are only there when asked for, not to `in`
-function isFlagshipAdmin(value: unknown): value is FlagshipAdmin {
-  return (
-    (typeof value === "object" || typeof value === "function") &&
-    value !== null &&
-    typeof Reflect.get(value, "putFlag") === "function" &&
-    typeof Reflect.get(value, "deleteFlag") === "function"
-  );
-}
-
-/**
- * Wrangler's local Flagship store, which the binding evaluates from, through
- * the admin API miniflare gives the binding (Local Explorer uses it).
- */
-function flagshipAdmin(): FlagshipAdmin {
-  const open: unknown = Reflect.get(env.FLAGS, "FlagshipBinding::admin_api");
-  if (typeof open !== "function") {
-    throw new Error("miniflare's Flagship binding has no admin API");
-  }
-  const admin: unknown = Reflect.apply(open, env.FLAGS, []);
-  if (!isFlagshipAdmin(admin)) {
-    throw new Error("miniflare's Flagship admin API changed");
-  }
-  return admin;
-}
-
 /** Applies `lines` as the admin does. */
 async function putLines(lines: string[]) {
   const response = await exports.default.fetch(
@@ -539,31 +498,11 @@ async function putLines(lines: string[]) {
   expect(response.ok).toBe(true);
 }
 
+/** partial-refresh on for `boards` (or no board, though on). */
+const setFlag = (boards: string[]) => setBoardFlag(PARTIAL_REFRESH_FLAG, boards);
+
 describe("partial refresh, from Flagship", () => {
-  const flags = flagshipAdmin;
-  /** The flag, on for `boards` (or no board, though on). */
-  const setFlag = (boards: string[]) =>
-    flags().putFlag({
-      key: PARTIAL_REFRESH_FLAG,
-      enabled: true,
-      variations: { on: true, off: false },
-      default_variation: "off",
-      rules:
-        boards.length === 0
-          ? []
-          : [
-              {
-                priority: 1,
-                conditions: [{ attribute: "deviceId", operator: "in", value: boards }],
-                serve_variation: "on",
-              },
-            ],
-    });
-  afterEach(async () => {
-    await flags()
-      .deleteFlag(PARTIAL_REFRESH_FLAG)
-      .catch(() => undefined);
-  });
+  afterEach(() => deleteFlag(PARTIAL_REFRESH_FLAG));
 
   test("a board the flag is on for gets the partial option, and the admin shows it", async () => {
     await setFlag([LEFT]);
@@ -663,7 +602,12 @@ describe("the nightly redraw", () => {
     });
     expect(logged()).toContainEqual(`Device Left Hymn Board (${LEFT}) redrawing image 2 (${etag})`);
     await settle();
-    expect(pings.filter((p) => p.url.endsWith("/log") || p.url.endsWith("/failure"))).toEqual([]);
+    // The object can hear of an earlier test's socket closing only now, and
+    // log it: that's not about the downloads
+    const aboutDownloads = pings.filter((p) => !p.body.startsWith("Socket closed"));
+    expect(
+      aboutDownloads.filter((p) => p.url.endsWith("/log") || p.url.endsWith("/failure")),
+    ).toEqual([]);
   });
 
   test("a redraw's download with an outdated etag is an update", async () => {

@@ -20,6 +20,7 @@
 
 #include <string>
 
+#include "config_store.h"
 #include "lwip/apps/http_client.h"
 #include "ota.h"
 #include "pico/async_context.h"
@@ -90,7 +91,7 @@ static void send_healthcheck_request(const std::string &path, const std::string 
     settings.altcp_allocator = server_tls_allocator();
 
     cyw43_arch_lwip_begin();
-    const auto ret = httpc_get_file_dns(SERVER_HOST, SERVER_PORT, full_path.c_str(), &settings,
+    const auto ret = httpc_get_file_dns(server_host(), SERVER_PORT, full_path.c_str(), &settings,
                                         on_healthcheck_data_received, &req, nullptr);
     cyw43_arch_lwip_end();
     running = ret == ERR_OK;

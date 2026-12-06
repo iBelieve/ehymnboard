@@ -22,9 +22,13 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { defineConfig } from "@playwright/test";
+import { GITHUB_PORT } from "./tests/github.ts";
 
 /** The session signIn.setup.ts saves, which every test starts with. */
 export const SIGNED_IN = path.join(import.meta.dirname, ".auth", "signed-in.json");
+
+/** The id every emulated board reports, which the server must let in. */
+export const EMULATED_BOARD_ID = "0000000000000000";
 
 const executablePath = process.env.E2E_CHROMIUM_EXECUTABLE;
 // The server under test: the one E2E_BASE_URL names, or else web/'s build,
@@ -42,9 +46,16 @@ if (ownServer) {
 const vars = {
   BETTER_AUTH_SECRET: "e2e-only-secret-of-at-least-32-characters",
   SETUP_PASSWORD: process.env.E2E_SETUP_PASSWORD,
-  EXTRA_DEVICE_IDS: "0000000000000000",
+  EXTRA_DEVICE_IDS: EMULATED_BOARD_ID,
   // Production's wrangler.jsonc turns these on: never ping the real boards' checks
   HEALTHCHECKS: "off",
+  // Releases come from the tests' stand-in for GitHub (tests/github.ts), and
+  // are checked with the test builds' signing key
+  GITHUB_API: `http://127.0.0.1:${GITHUB_PORT}`,
+  OTA_PUBLIC_KEY: readFileSync(
+    path.join(import.meta.dirname, "../device/certs/test/ota-signing.pub.pem"),
+    "utf8",
+  ),
 };
 const state = ".wrangler/e2e-state";
 // The Flagship app the Worker is bound to: `wrangler dev` evaluates its flags

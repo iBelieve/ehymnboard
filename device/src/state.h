@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -39,16 +40,14 @@ struct SavedState
     uint64_t magic = SAVED_STATE_MAGIC;
     uint16_t version = STATE_VERSION;
 
-    // The OTA fields come first and never move, so that firmware on either
-    // side of a STATE_VERSION change can still read them (see reset()). An
-    // update that changes the layout and is rolled back must still be
-    // recorded as rejected by the older firmware.
-
-    // The OTA version being installed by the last reboot, so that if the
-    // bootloader rolls it back we know which version failed
+    // Firmware from before the A/B bootloader keeps its OTA notes here (the
+    // version being installed, and one that was rolled back). This firmware
+    // keeps its own in the boot record (see update_notes.h), but carries
+    // these over unchanged: if pico_fota_bootloader rolls it back, the older
+    // firmware reads them to reject it. They come first and never move, so
+    // firmware on either side of a STATE_VERSION change can read them (see
+    // reset()).
     char ota_attempted_version[OTA_VERSION_SIZE] = {};
-    // A version that was rolled back; we don't retry it until the server
-    // offers a different one
     char ota_rejected_version[OTA_VERSION_SIZE] = {};
 
     int write_count = 0;
@@ -66,16 +65,16 @@ struct SavedState
     SavedState(const SavedState *prev_state, const std::string &etag1, const std::string &etag2,
                const std::string &etag3);
 
-    // A copy with the OTA fields replaced (each under OTA_VERSION_SIZE
-    // characters), keeping the etags and counting the write
-    SavedState with_ota(const std::string &attempted_version, const std::string &rejected_version) const;
-
     // A fresh state to replace this one when it has the wrong version,
     // keeping the OTA fields if its layout has them
     SavedState reset() const;
 
     std::string attempted_version() const;
     std::string rejected_version() const;
+
+    // The three etag fields, each read no further than its buffer (flash
+    // contents aren't trusted to be terminated)
+    std::array<std::string, 3> etags() const;
 
     void save();
 
@@ -95,7 +94,27 @@ struct SavedState
     }
 };
 
-extern const SavedState *flash_saved_state;
+// What a panel that failed to draw an image is saved as (in its etag field,
+// in place of the etag it shows): "!" and the start of that image's etag.
+// What the panel shows is unknown, and it isn't tried again until the server
+// wants another image for it, or a redraw, a reboot included (an etag never
+// has a '!'). Firmware without this reads it as an etag the server never
+// wants, so it draws the panel, as it would anyway.
+inline constexpr char GAVE_UP_MARK = '!';
 
-// Saves a copy of the flash state with the OTA fields changed
-void save_ota_state(const std::string &attempted_version, const std::string &rejected_version);
+// The start of `etag` kept for a panel that failed to draw it (see
+// GAVE_UP_MARK), or "" if `etag` is
+std::string gave_up_on(const std::string &etag);
+
+// Whether `wanted` is the image a panel failed to draw, `gave_up` (from
+// gave_up_on, "" for none)
+bool is_gave_up(const std::string &gave_up, const std::string &wanted);
+
+// A screen's saved etag field: `gave_up` marked if there is one, else `shown`
+std::string saved_etag(const std::string &shown, const std::string &gave_up);
+
+// Splits a saved etag field back into what the panel shows and the image it
+// failed to draw: one of them is ""
+void load_saved_etag(const std::string &saved, std::string &shown, std::string &gave_up);
+
+extern const SavedState *flash_saved_state;
