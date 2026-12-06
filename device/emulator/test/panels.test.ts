@@ -240,3 +240,81 @@ test("a panel that doesn't respond is reported as never drawn, and tried again o
   );
   assertNoPanelFaults(emu);
 });
+
+test("a panel given up on isn't tried again when the image it got was newer than the state message", () => {
+  const emu = boot();
+  waitForFirstImages(emu);
+  emu.board.panels[1].unresponsive = true;
+  const before = emu.displays.length;
+  // The lines change again while the board downloads screen 2: it gets the
+  // newer image, and the state message that names it comes later
+  emu.server.override = (req) => {
+    if (req.path === "/images/2") {
+      emu.server.override = null;
+      emu.server.images.set(2, { etag: "newer", body: new Uint8Array(RAM_BYTES).fill(0x44) });
+    }
+    return undefined;
+  };
+  const changed = emu.serial.length;
+  emu.server.setImageBody(2, "older", new Uint8Array(RAM_BYTES).fill(0x33));
+  emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, changed);
+  emu.run(30_000);
+  emu.server.pushState();
+  emu.run(30_000);
+  assert.equal(count(emu, "Screen 2 didn't draw its image again"), 1);
+  assert.equal(emu.displays.length, before);
+  assert.equal(lastShown(emu)?.split(" ")[2], "-");
+  assertNoPanelFaults(emu);
+});
+
+test("a panel given up on whose redraw keeps failing to download is given up on, without a reboot", () => {
+  const emu = boot();
+  waitForFirstImages(emu);
+  emu.board.panels[1].unresponsive = true;
+  const changed = emu.serial.length;
+  emu.server.setImageBody(2, "unplugged", new Uint8Array(RAM_BYTES).fill(0x33));
+  emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, changed);
+  // It wants no new image, so its redraw failing is no reason to reboot
+  emu.server.override = (req) => (req.path === "/images/2" ? { status: 500 } : undefined);
+  const [socket] = emu.server.openSockets;
+  assert.ok(socket);
+  const asked = emu.serial.length;
+  socket.sendText("redraw");
+  emu.waitForSerial(
+    "Redraw kept failing for >3 minutes, giving up until the server asks again",
+    240_000,
+    asked,
+  );
+  emu.run(120_000);
+  assert.equal(emu.reboots, 0);
+  assert.ok(!emu.serial.includes("Image downloads failing", asked));
+  assertNoPanelFaults(emu);
+});
+
+test("a panel that fails to draw an image without a usable ETag hasn't given up on the one it showed", () => {
+  const emu = boot();
+  waitForFirstImages(emu);
+  const panel = emu.board.panels[1];
+  panel.unresponsive = true;
+  const before = emu.displays.length;
+  const shown = emu.server.images.get(2);
+  assert.ok(shown);
+  emu.server.override = (req) =>
+    req.path === "/images/2"
+      ? { status: 200, body: new Uint8Array(RAM_BYTES).fill(0x33) }
+      : undefined;
+  const changed = emu.serial.length;
+  emu.server.setImageBody(2, "no-etag", new Uint8Array(RAM_BYTES).fill(0x33));
+  emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, changed);
+  emu.server.override = null;
+  panel.unresponsive = false;
+
+  // The lines go back to what it showed: it's drawn
+  emu.server.images.set(2, shown);
+  emu.server.pushState();
+  emu.waitFor("screen 2 drawn", () => emu.displays.length === before + 1, 60_000);
+  const last = emu.displays.at(-1);
+  assert.equal(last?.screen, 2);
+  assert.deepEqual(last.frame, shown.body);
+  assertNoPanelFaults(emu);
+});

@@ -135,6 +135,31 @@ TEST(SavedState, UnterminatedFlashStringsAreCut)
     EXPECT_EQ(SavedState(&state, "", "", "").attempted_version(), std::string(OTA_VERSION_SIZE - 1, 'a'));
 }
 
+TEST(SavedState, UnterminatedEtagsAreCut)
+{
+    // As a program cut short leaves them: erased flash after the header
+    SavedState state;
+    std::memset(state.etag1, 0xFF, sizeof(state.etag1));
+    std::memset(state.etag2, 'b', sizeof(state.etag2));
+    std::memset(state.etag3, 0xFF, sizeof(state.etag3));
+
+    const auto etags = state.etags();
+
+    EXPECT_EQ(etags[0], std::string(MAX_ETAG_LENGTH, '\xFF'));
+    EXPECT_EQ(etags[1], std::string(MAX_ETAG_LENGTH, 'b'));
+    EXPECT_EQ(etags[2], std::string(MAX_ETAG_LENGTH, '\xFF'));
+    // Each fits the next save
+    EXPECT_STREQ(SavedState(&state, etags[0], etags[1], etags[2]).etag2, std::string(MAX_ETAG_LENGTH, 'b').c_str());
+}
+
+TEST(SavedState, EtagsReadsTheThreeFields)
+{
+    const SavedState first;
+    const SavedState state(&first, "aaa", "", "!ccc");
+
+    EXPECT_EQ(state.etags(), (std::array<std::string, 3>{"aaa", "", "!ccc"}));
+}
+
 TEST(SavedState, ResetKeepsOtaHistoryFromAnotherLayout)
 {
     // A rolled back update that saved a newer layout must still be rejected

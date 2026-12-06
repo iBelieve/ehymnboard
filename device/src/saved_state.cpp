@@ -117,3 +117,8 @@ std::string SavedState::rejected_version() const
 {
     return read_string(ota_rejected_version);
 }
+
+std::array<std::string, 3> SavedState::etags() const
+{
+    return {read_string(etag1), read_string(etag2), read_string(etag3)};
+}

@@ -199,11 +199,17 @@ struct Board
 
 static void service(Board &board);
 
+// Whether the server wants a new image on screen `i`: one its panel doesn't
+// show, and didn't fail to draw (see Screens::gave_up)
+static bool wants_new_image(const Screens &screens, std::size_t i)
+{
+    return screens.shown.at(i) != screens.wanted.at(i) && !is_gave_up(screens.gave_up.at(i), screens.wanted.at(i));
+}
+
 // Whether a screen needs downloading and drawing
 static bool needs_drawing(const Screens &screens, std::size_t i)
 {
-    return screens.redraw.at(i) ||
-           (screens.shown.at(i) != screens.wanted.at(i) && !is_gave_up(screens.gave_up.at(i), screens.wanted.at(i)));
+    return screens.redraw.at(i) || wants_new_image(screens, i);
 }
 
 // Whether every panel shows what the server wants, or failed to draw it
@@ -211,7 +217,7 @@ static bool settled(const Screens &screens)
 {
     for (std::size_t i = 0; i < SCREEN_COUNT; i++)
     {
-        if (screens.shown.at(i) != screens.wanted.at(i) && !is_gave_up(screens.gave_up.at(i), screens.wanted.at(i)))
+        if (wants_new_image(screens, i))
         {
             return false;
         }
@@ -283,7 +289,8 @@ static bool in_round(const Screens &screens, const Round &round, std::size_t i)
 // downloads keep failing. Only a screen that still wants a new image counts
 // as failing (a state message serviced meanwhile may have made it unwanted,
 // whatever the other screens want); a redraw that keeps failing is given up
-// instead, as the panels already show the right images.
+// instead, as the panels already show the right images (or, for a panel
+// given up on, wait for its lines to change).
 static void note_failures(Screens &screens, const std::array<bool, SCREEN_COUNT> &failed)
 {
     const auto now = now_ms();
@@ -291,7 +298,7 @@ static void note_failures(Screens &screens, const std::array<bool, SCREEN_COUNT>
     bool any_failed = false;
     for (std::size_t i = 0; i < SCREEN_COUNT; i++)
     {
-        still_failing = still_failing || (failed.at(i) && screens.wanted.at(i) != screens.shown.at(i));
+        still_failing = still_failing || (failed.at(i) && wants_new_image(screens, i));
         any_failed = any_failed || (failed.at(i) && needs_drawing(screens, i));
     }
     if (any_failed)
@@ -380,7 +387,12 @@ static void update_screen(Screens &screens, const Round &round, std::size_t i, R
         // fix. Nor does it make other panels' updates full ones: it's only in
         // a round its own change starts.
         screens.images.forget(i);
-        const auto gave_up = gave_up_on(etag);
+        // An image without a usable ETag leaves `etag` as it was (see
+        // fetch_image), and only a redraw gets the image the panel shows, so
+        // an unchanged one otherwise means it had none: what the panel showed
+        // before isn't the image given up on
+        const bool has_etag = redraw || etag != screens.shown.at(i);
+        const auto gave_up = has_etag ? gave_up_on(etag) : std::string();
         // A panel that failed the same way before has nothing new to save
         if (!screens.shown.at(i).empty() || screens.gave_up.at(i) != gave_up)
         {
@@ -448,14 +460,16 @@ static bool update_screens(Board &board)
 
     if (results.updated)
     {
+        // What's saved for each screen: its etag, or the one given up on
+        const ScreenEtags saved = {saved_etag(screens.shown[0], screens.gave_up[0]),
+                                   saved_etag(screens.shown[1], screens.gave_up[1]),
+                                   saved_etag(screens.shown[2], screens.gave_up[2])};
         printf("One or more screens updated, saving state...\n");
-        printf("- Screen 1 Etag: %s\n", screens.shown[0].c_str());
-        printf("- Screen 2 Etag: %s\n", screens.shown[1].c_str());
-        printf("- Screen 3 Etag: %s\n", screens.shown[2].c_str());
+        printf("- Screen 1 Etag: %s\n", saved[0].c_str());
+        printf("- Screen 2 Etag: %s\n", saved[1].c_str());
+        printf("- Screen 3 Etag: %s\n", saved[2].c_str());
 
-        SavedState new_state(flash_saved_state, saved_etag(screens.shown[0], screens.gave_up[0]),
-                             saved_etag(screens.shown[1], screens.gave_up[1]),
-                             saved_etag(screens.shown[2], screens.gave_up[2]));
+        SavedState new_state(flash_saved_state, saved[0], saved[1], saved[2]);
         new_state.save();
 
         printf("State saved to flash, %d total writes.\n", new_state.write_count);
@@ -646,16 +660,16 @@ int main()
     Board board(jitter_seed_for(unique_board_id), now_ms());
     auto &screens = board.screens;
     screens.panels = {&screen1, &screen2, &screen3};
-    const ScreenEtags saved = {flash_saved_state->etag1, flash_saved_state->etag2, flash_saved_state->etag3};
+    const ScreenEtags saved = flash_saved_state->etags();
     for (std::size_t i = 0; i < SCREEN_COUNT; i++)
     {
         load_saved_etag(saved.at(i), screens.shown.at(i), screens.gave_up.at(i));
     }
     screens.wanted = screens.shown;
 
-    printf("Screen 1 Etag: %s\n", screens.shown[0].c_str());
-    printf("Screen 2 Etag: %s\n", screens.shown[1].c_str());
-    printf("Screen 3 Etag: %s\n", screens.shown[2].c_str());
+    printf("Screen 1 Etag: %s\n", saved[0].c_str());
+    printf("Screen 2 Etag: %s\n", saved[1].c_str());
+    printf("Screen 3 Etag: %s\n", saved[2].c_str());
 
     while (true)
     {

@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -70,6 +71,10 @@ struct SavedState
 
     std::string attempted_version() const;
     std::string rejected_version() const;
+
+    // The three etag fields, each read no further than its buffer (flash
+    // contents aren't trusted to be terminated)
+    std::array<std::string, 3> etags() const;
 
     void save();
 
