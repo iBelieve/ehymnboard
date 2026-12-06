@@ -19,9 +19,8 @@
 // The board's WebSocket to the server: how it keeps it up, notices when it's
 // dead, backs off, and catches up on what changed while it was down.
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import { CLOSE_REPLACED, type Emulator, testImage } from "../src/emulator.ts";
-import { boot, count, waitForFirstImages } from "./helpers.ts";
+import { boot, count, test, waitForFirstImages } from "./helpers.ts";
 
 /** Boots and waits until the first images are on the panels and the server knows. */
 function bootLive() {

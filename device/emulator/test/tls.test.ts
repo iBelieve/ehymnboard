@@ -20,13 +20,13 @@
 // the router's TLS server stands in for Cloudflare's edge. The firmware must
 // be built with -DEHYMNBOARD_TEST_ROOT_CA=ON to trust the test certificates.
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import { type Emulator, SERVER_HOST } from "../src/emulator.ts";
 import {
   assertFirstImagesShown,
   assertHeapHeadroom,
   boot,
   count,
+  test,
   waitForFirstImages,
 } from "./helpers.ts";
 

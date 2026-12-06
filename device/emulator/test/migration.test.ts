@@ -24,11 +24,10 @@
 // and once it's healthy it replaces pico_fota_bootloader (bootloader_install.h).
 import assert from "node:assert/strict";
 import path from "node:path";
-import { test } from "node:test";
 import type { FlashOp } from "../src/board.ts";
 import type { Emulator } from "../src/emulator.ts";
 import { OtaBuild } from "../src/ota-image.ts";
-import { boot, count, FIRMWARE } from "./helpers.ts";
+import { boot, count, FIRMWARE, test } from "./helpers.ts";
 
 const build = new OtaBuild(FIRMWARE);
 const OLD = build.nextVersion("old0");

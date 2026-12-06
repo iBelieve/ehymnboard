@@ -143,7 +143,7 @@ jobs:
         run: git ls-files 'src/*.cpp' 'src/*.h' 'test/*.cpp' 'test/*.h' | xargs uv run clang-format --dry-run --Werror
 
   # The test build: the emulator, Autobahn and e2e jobs use the artifact it
-  # uploads.
+  # uploads, so it does nothing else (clang-tidy has a job of its own).
   firmware:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -165,11 +165,14 @@ jobs:
           # The A/B bootloader starts the firmware; both slots' OTA images,
           # the bundle and the version are for the emulator's and e2e's OTA
           # tests, and pico_fota_bootloader for the emulator's test of moving
-          # off it; ehymnboard_autobahn for the Autobahn job.
+          # off it; ehymnboard_autobahn for the Autobahn job. The ELFs are
+          # for the emulator's fast paths (device/emulator/src/fast-paths.ts).
           path: |
             device/build/ehymnboard.uf2
             device/build/ehymnboard.elf
+            device/build/ehymnboard_b.elf
             device/build/ehymnboard_bootloader.uf2
+            device/build/ehymnboard_bootloader.elf
             device/build/ehymnboard_autobahn.uf2
             device/build/ehymnboard_autobahn.elf
             device/build/ehymnboard_ota_image.bin
@@ -181,17 +184,32 @@ jobs:
             device/build/lib/pico_fota_bootloader/pico_fota_bootloader.uf2
           if-no-files-found: error
 
+  # clang-tidy over the firmware, against a test build of its own: in the
+  # firmware job, it would hold up the jobs that wait for that build.
+  clang-tidy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: device
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - uses: ./.github/actions/build-firmware
+
       # build-firmware has already put uv on the PATH and synced device/.
+      # A file at a time, one per CPU.
       - name: Run clang-tidy
         run: |
           TOOLCHAIN_DIR="$(dirname "$(dirname "$(command -v arm-none-eabi-gcc)")")"
           GCC_VER="$(ls "$TOOLCHAIN_DIR/arm-none-eabi/include/c++")"
-          uv run clang-tidy -p build --quiet \
+          printf '%s\n' src/*.cpp | xargs -P "$(nproc)" -n 1 uv run --no-sync clang-tidy -p build --quiet \
             --extra-arg=--target=armv6m-none-eabi \
             --extra-arg=-isystem --extra-arg="$TOOLCHAIN_DIR/arm-none-eabi/include/c++/$GCC_VER" \
             --extra-arg=-isystem --extra-arg="$TOOLCHAIN_DIR/arm-none-eabi/include/c++/$GCC_VER/arm-none-eabi/thumb/v6-m/nofp" \
-            --extra-arg=-isystem --extra-arg="$TOOLCHAIN_DIR/arm-none-eabi/include" \
-            src/*.cpp
+            --extra-arg=-isystem --extra-arg="$TOOLCHAIN_DIR/arm-none-eabi/include"
 
   # Unit and property tests (GoogleTest + RapidCheck) for the
   # hardware-independent code, built for the host under ASan/UBSan with
@@ -235,14 +253,20 @@ jobs:
           src/ws_handshake.cpp
 
   # Boots the built firmware in rp2040js with a fake WiFi chip, access point,
-  # LAN and server (device/emulator), and runs the scenario tests against it.
+  # LAN and server (device/emulator), and runs the scenario tests against it,
+  # split across jobs (EMULATOR_SHARD; each file's tests go round them in
+  # turn), as the suite takes minutes even with the emulator's fast paths.
   # The emulator's type check and lint are in the typescript job.
   emulator:
+    name: emulator (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: firmware
     runs-on: ubuntu-latest
-    # Every TLS handshake is a second or so of emulated crypto, which takes
-    # longer still to emulate: the suite takes a few minutes
-    timeout-minutes: 20
+    timeout-minutes: 15
+    strategy:
+      # Every shard reports, so one failure doesn't hide another
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     defaults:
       run:
         working-directory: device/emulator
@@ -261,6 +285,8 @@ jobs:
           require-lockfile: true
 
       - name: Run scenario tests
+        env:
+          EMULATOR_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: pnpm test
 
   # The firmware's WebSocket client against the Autobahn test suite's
@@ -467,6 +493,7 @@ jobs:
       - web
       - device-format
       - firmware
+      - clang-tidy
       - release-build
       - host-tests
       - emulator

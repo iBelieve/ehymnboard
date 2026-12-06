@@ -21,7 +21,6 @@
 // The panel model changes only the pixels where the new image differs from
 // the old one given, so a wrong old image shows up as a wrong frame.
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import { RAM_BYTES, ROW_BYTES } from "../src/epaper.ts";
 import type { Emulator } from "../src/emulator.ts";
 import { OtaBuild } from "../src/ota-image.ts";
@@ -30,6 +29,7 @@ import {
   assertNoPanelFaults,
   boot,
   FIRMWARE,
+  test,
   waitForFirstImages,
 } from "./helpers.ts";
 

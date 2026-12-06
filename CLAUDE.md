@@ -126,7 +126,9 @@ All checks below must pass; run them locally before committing.
   (tsc 7), `pnpm run lint` (oxlint with type-aware rules via tsrs, all
   errors) and `pnpm test`, which boots
   `../build/ehymnboard.uf2` (or `$FIRMWARE_UF2`) in rp2040js and runs the
-  scenario tests. The board talks TLS to the emulator's router, so build it
+  scenario tests (CI splits them across jobs with `EMULATOR_SHARD=k/n`, so
+  test files import `test` from `test/helpers.ts`, not `node:test`; see
+  `device/emulator/README.md`). The board talks TLS to the emulator's router, so build it
   with `-DEHYMNBOARD_TEST_ROOT_CA=ON` (as CI does; it needs the example OTA
   key) to trust the test CA in `certs/test/`. `certs/roots.pem` is what real
   boards trust: `check-tls-roots.yml` checks the live server against it

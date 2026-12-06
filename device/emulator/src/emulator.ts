@@ -52,9 +52,16 @@ function bootloaderFor(uf2: string) {
   return fs.existsSync(bootloader) ? fs.readFileSync(bootloader) : undefined;
 }
 
-function elfFor(uf2: string, pioBus: boolean | undefined) {
+/**
+ * The ELFs beside the firmware's UF2, for the fast paths: its own, slot B's
+ * build of it and the A/B bootloader's, those of them there are.
+ */
+function elfsFor(uf2: string) {
   const elf = uf2.replace(/\.uf2$/, ".elf");
-  return !pioBus && elf !== uf2 && fs.existsSync(elf) ? fs.readFileSync(elf) : undefined;
+  const dir = path.dirname(uf2);
+  return [elf, path.join(dir, "ehymnboard_b.elf"), path.join(dir, "ehymnboard_bootloader.elf")]
+    .filter((file) => file !== uf2 && fs.existsSync(file))
+    .map((file) => fs.readFileSync(file));
 }
 
 /** A recognizable image for a screen: every byte is (screen * 16 + version). */
@@ -265,10 +272,13 @@ export interface EmulatorOptions {
   /** Copies the firmware's serial output to stdout. */
   echo?: boolean;
   /**
-   * The firmware's .elf next to its .uf2 enables the fast WiFi bus path;
-   * pioBus forces the real PIO bus driver instead.
+   * The firmware's .elf next to its .uf2 (and slot B's and the bootloader's)
+   * enable the fast paths (fast-paths.ts), the WiFi bus's among them; pioBus
+   * runs the real PIO bus driver instead of that one.
    */
   pioBus?: boolean;
+  /** false emulates every instruction, with no fast paths. */
+  fastPaths?: boolean;
 }
 
 export type Display = BoardEvents["display"] & { atMs: number };
@@ -289,7 +299,8 @@ export class Emulator {
     this.board = new Board({
       firmware: fs.readFileSync(opts.firmware),
       bootloader: opts.bootloader ? fs.readFileSync(opts.bootloader) : bootloaderFor(opts.firmware),
-      elf: elfFor(opts.firmware, opts.pioBus),
+      elfs: opts.fastPaths === false ? [] : elfsFor(opts.firmware),
+      pioBus: opts.pioBus,
       bootrom: fs.readFileSync(BOOTROM),
       aps: opts.aps ?? [
         { ssid: "SSID_1", password: "PASSPHRASE_1", bssid: [2, 0x11, 0x22, 0x33, 0x44, 0x55] },

@@ -16,8 +16,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { assertFirstImagesShown, boot } from "./helpers.ts";
+import { assertFirstImagesShown, boot, test } from "./helpers.ts";
 
 // The other tests answer cyw43_spi_transfer() directly. This one runs the
 // firmware's real gSPI driver: PIO bit-banging and DMA, clocked bit by bit.

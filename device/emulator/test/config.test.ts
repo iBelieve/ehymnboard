@@ -22,11 +22,10 @@
 // touches the panels. A board with none takes the build's networks at boot,
 // and one with no secret makes its own.
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import type { FlashOp } from "../src/board.ts";
 import type { Emulator } from "../src/emulator.ts";
 import { OtaBuild } from "../src/ota-image.ts";
-import { boot, count, FIRMWARE, waitForFirstImages } from "./helpers.ts";
+import { boot, count, FIRMWARE, test, waitForFirstImages } from "./helpers.ts";
 
 /** The config's sector (config_store.cpp), of four 1 KB records, and SavedState's after it */
 const CONFIG = 0x1fe000;

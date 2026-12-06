@@ -21,12 +21,11 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
-import { test } from "node:test";
 import { type Emulator, IMAGE_BYTES, testImage } from "../src/emulator.ts";
 import { tunnelTo } from "../src/backend.ts";
 import { MockSocket } from "../src/mock-ws.ts";
 import type { VirtualSocket } from "../src/virtual-net.ts";
-import { boot } from "./helpers.ts";
+import { boot, test } from "./helpers.ts";
 
 /** Upgraded sockets, which outlive server.close() and would keep the tests running. */
 const upgraded = new Set<net.Socket>();
