@@ -11,6 +11,7 @@ import {
   coloOf,
   timeZoneOf,
 } from "../src/worker/hymn-board";
+import { hashSecret } from "../src/worker/boards";
 import { PARTIAL_REFRESH_FLAG } from "../src/worker/flags";
 import { REDRAW_HOUR, localHour } from "../src/worker/redraw";
 import { deleteFlag, setBoardFlag } from "./flagship";
@@ -22,12 +23,19 @@ const RIGHT = "E661A4D41787452B";
 const LEFT_PING = "https://hc-ping.com/a717c5f0-8a83-45f9-92a7-c79a21a437b4";
 const RIGHT_PING = "https://hc-ping.com/6c7ef2cb-71b8-492e-9e11-4ddfacf29d0c";
 const BASE = "https://hymnboard.sonrise.io";
+/** The secret both boards enroll, and connect with (see boards.test.ts). */
+const SECRET = "ab".repeat(32);
 const STATE = /^state 1 ([0-9a-f]{40}) ([0-9a-f]{40}) ([0-9a-f]{40}) (\S+)$/;
 /** The session cookie of the first account, an admin. */
 let AUTH: Record<string, string>;
 
 beforeAll(async () => {
   AUTH = await signInAsAdmin();
+  // Both boards have SECRET as their own (as if set up), which connect() sends
+  const hash = await hashSecret(SECRET);
+  await runInDurableObject(env.HYMN_BOARD.getByName("main"), (_, ctx) => {
+    ctx.storage.sql.exec("UPDATE boards SET secret_hash = ? WHERE id IN (?, ?)", hash, LEFT, RIGHT);
+  });
 });
 
 /** A board's end of its WebSocket, collecting what the server sends. */
@@ -68,7 +76,7 @@ type Cf = { colo?: string; timezone?: string };
 
 function upgrade(
   query: string,
-  headers: Record<string, string> = { Upgrade: "websocket" },
+  headers: Record<string, string> = { Upgrade: "websocket", Authorization: `Bearer ${SECRET}` },
   cf?: Cf,
 ) {
   return exports.default.fetch(new Request(`${BASE}/ws?${query}`, { headers, cf }));
@@ -81,7 +89,7 @@ function upgrade(
 async function connect(deviceId = LEFT, firmware = "v1", cf?: string | Cf): Promise<Board> {
   const res = await upgrade(
     `device_id=${deviceId}&saved_state_writes=4&watchdog_caused_reboot=0&firmware_version=${firmware}&proto=1`,
-    { Upgrade: "websocket" },
+    undefined,
     typeof cf === "string" ? { colo: cf } : cf,
   );
   expect(res.status).toBe(101);
