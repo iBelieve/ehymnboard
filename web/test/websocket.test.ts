@@ -605,9 +605,9 @@ describe("the nightly redraw", () => {
     // The object can hear of an earlier test's socket closing only now, and
     // log it: that's not about the downloads
     const aboutDownloads = pings.filter((p) => !p.body.startsWith("Socket closed"));
-    expect(
-      aboutDownloads.filter((p) => p.url.endsWith("/log") || p.url.endsWith("/fail")),
-    ).toEqual([]);
+    expect(aboutDownloads.filter((p) => p.url.endsWith("/log") || p.url.endsWith("/fail"))).toEqual(
+      [],
+    );
   });
 
   test("a redraw's download with an outdated etag is an update", async () => {
