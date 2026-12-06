@@ -29,6 +29,9 @@ import { boot, count, FIRMWARE, waitForFirstImages } from "./helpers.ts";
 
 const build = new OtaBuild(FIRMWARE);
 const NEXT = build.nextVersion("ota2");
+/** Where slot B starts in flash (boot::SLOT_OFFSETS), and a flash sector's size */
+const SLOT_B = 0x104000;
+const SECTOR_BYTES = 4096;
 
 /**
  * Boots with the server offering NEXT, answering the download with `image`;
@@ -70,14 +73,22 @@ test("rejects an image changed after it was signed", () => {
   }
 });
 
-test("rejects an image signed with another key", () => {
+test("rejects an image signed with another key, and erases the start of its slot", () => {
   const { privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
   const image = signImage(
     build.binaryFor(NEXT, 1),
     { slot: 1, release: build.release, version: NEXT },
     privateKey,
   );
-  assertStillRunning(offer(image, refusing("its signature isn't the release key's")));
+  const emu = offer(image, refusing("its signature isn't the release key's"));
+  assertStillRunning(emu);
+  // Its vector table, so the bootloader, which checks only a CRC, can never
+  // start it
+  const start = emu.board.flash.subarray(SLOT_B, SLOT_B + SECTOR_BYTES);
+  assert.ok(
+    start.every((byte) => byte === 0xff),
+    "slot B's first sector erased",
+  );
 });
 
 test("rejects an image from before signing (AES encrypted)", () => {

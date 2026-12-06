@@ -12,10 +12,12 @@ run locally by `wrangler dev` (the Workers runtime under Miniflare, as in
 production), so they need nothing running first. CI (the `e2e` job in
 `.github/workflows/ci.yml`) runs them the same way.
 
-| Test file       | Covers                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hymns.spec.ts` | Lines typed on the admin page are pushed to the board within a second and reach the right screen and band, each change is downloaded and drawn once and only for the screens it touches, no downloads in between (no polling), the admin's board picture matches the panels pixel for pixel, Clear, a power cut keeps the ETags, and a board cut off from the server catches up when it's back (Live and Offline on the Hymn Boards page) |
-| `ota.spec.ts`   | A release published with `POST /firmware` is pushed to the board, downloaded into the A/B bootloader's other slot, committed and reported on the Hymn Boards page, with the screens kept                                                                                                                                                                                                                                                  |
+| Test file        | Covers                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hymns.spec.ts`  | Lines typed on the admin page are pushed to the board within a second and reach the right screen and band, each change is downloaded and drawn once and only for the screens it touches, no downloads in between (no polling), the admin's board picture matches the panels pixel for pixel, Clear, a power cut keeps the ETags, and a board cut off from the server catches up when it's back (Live and Offline on the Hymn Boards page) |
+| `setup.spec.ts`  | "Set up a board" over a stand-in for Web Serial (`serial.ts`) wired to the board's USB console: the page makes the board's record, writes the secret the server made, changes its WiFi networks and restarts it, and it comes back Live with that secret, with no redraw                                                                                                                                                                  |
+| `enroll.spec.ts` | A board whose setup never got the server's secret is refused with the one it made itself, then enrolls that one once an admin resets its secret on the Hymn Boards page, with no redraw                                                                                                                                                                                                                                                   |
+| `ota.spec.ts`    | A release published with `POST /firmware` is pushed to the board, downloaded into the A/B bootloader's other slot, committed and reported on the Hymn Boards page, with the screens kept                                                                                                                                                                                                                                                  |
 
 ## How it fits together
 
@@ -78,10 +80,13 @@ if it has no accounts yet; the tests then start nothing. That can be
 `http://…workers.dev` URL, plain HTTP; previews accept the emulated board). The board's
 clock waits longer for a server that isn't local.
 
-The tests change the server's lines and published firmware, so don't point
-them at a server in use. Each test publishes the build under test as the server's firmware release
+The tests change the server's lines and published firmware, and remove the
+emulated board's record, so don't point them at a server in use. Each test publishes the build under test as the server's firmware release
 before its board boots and again when it ends, so a release left on the
-server can't update a board by surprise.
+server can't update a board by surprise. Before its board boots, each test
+also has the server forget the emulated board (`DELETE /api/boards/0000000000000000`),
+as every test's board is a new one with the same ID: nothing one test's
+board reported, or a name or secret it was given, carries over to the next.
 
 | Variable                    | Default                                                                  |
 | --------------------------- | ------------------------------------------------------------------------ |
@@ -110,8 +115,9 @@ pnpm run lint           # oxlint, type-aware rules via tsrs
 ## Testing a replacement server
 
 Run it and point `E2E_BASE_URL` at it. It must serve the device API and the
-admin page there, with the same sign-in page (`signIn.setup.ts`), and accept the emulated board's
-ID on `/ws`. To make CI test it, change the `webServer` entry in
+admin page there, with the same sign-in page (`signIn.setup.ts`), accept the emulated board's
+ID on `/ws`, and forget it on `DELETE /api/boards/<id>` (answering a 2xx, or
+404 if it doesn't know it). To make CI test it, change the `webServer` entry in
 `playwright.config.ts` to start it: its `command`, the `cwd` that runs in
 (`../web` now) and the `url` Playwright waits on until the server is ready
 (`GET /ok`, which must then answer with a 2xx).

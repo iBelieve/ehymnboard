@@ -21,6 +21,8 @@
     "test/accounts.test.ts",
     "test/account-migrations.test.ts",
     "test/releases.test.ts",
-    "test/signIn.ts"
+    "test/signIn.ts",
+    "test/flags.test.ts",
+    "test/redraw.test.ts"
   ]
 }

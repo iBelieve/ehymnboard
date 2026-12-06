@@ -87,6 +87,18 @@ describe("a command", () => {
     await expect(refused).rejects.toThrow("never the last network");
   });
 
+  test("sync() ends the line the board holds with a CR, and drops its answer", async () => {
+    const board = fakeBoard((line) =>
+      line === "show" ? `#ok ${JSON.stringify(SHOW)}` : "#err unknown command",
+    );
+    const console = new BoardConsole(board.port);
+    await console.sync();
+    expect(await console.show()).toEqual(SHOW);
+    // This fake ends lines at LF only, so it sees the CR
+    expect(board.sent).toEqual(["\r", "show"]);
+    await console.close();
+  });
+
   test("ignores an answer that came before it was sent", async () => {
     const board = fakeBoard((line) => (line === "secret" ? "#ok" : undefined));
     const console = new BoardConsole(board.port);
@@ -192,6 +204,16 @@ describe("networkSteps()", () => {
   test("a network removed and added again keeps it, with the new password", () => {
     const steps = networkSteps(["A", "B"], new Set(["A"]), [{ ssid: "A", passphrase: "new one!" }]);
     expect(steps).toEqual([{ add: { ssid: "A", passphrase: "new one!" } }]);
+  });
+
+  test("refuses to remove a network whose name show() couldn't give", () => {
+    // Bytes that aren't UTF-8 came back as U+FFFD, which names no network
+    expect(() => networkSteps(["Caf�", "B"], new Set(["Caf�"]), [])).toThrow("UTF-8");
+    // Kept, it's left alone
+    expect(networkSteps(["Caf�", "B"], new Set(["B"]), [n("C")])).toEqual([
+      { remove: "B" },
+      { add: n("C") },
+    ]);
   });
 
   test("refuses to leave a board with none, or too many", () => {

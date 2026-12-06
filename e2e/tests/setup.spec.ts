@@ -47,6 +47,7 @@ test("a board is set up over USB from the admin page, and its panels don't chang
   // Its first boot draws the screens; from then on they must stay
   await board.nextUpdate();
   const drawn = board.emu.displays.length;
+  const requested = board.emu.net.requests.length;
   // Where its output stood when it last restarted
   let restartedAt = -1;
   board.emu.board.on("reboot", () => {
@@ -121,6 +122,14 @@ test("a board is set up over USB from the admin page, and its panels don't chang
     // closing its socket, or the restart, nor in the minute after
     await board.quiet(60_000);
     expect(board.emu.displays.length, "no redraw").toBe(drawn);
+    // Nor did it download a screen again: what it saved survived the restart
+    const downloads = board.emu.net.requests
+      .slice(requested)
+      .filter((r) => r.path.startsWith("/images/"));
+    expect(
+      downloads.map((r) => r.path),
+      "no screen downloaded again",
+    ).toEqual([]);
 
     // The server knows it by its new name, with the secret it made
     await admin.openBoards();
@@ -130,6 +139,9 @@ test("a board is set up over USB from the admin page, and its panels don't chang
     // Connected with the secret the server made and the page wrote: with any
     // other, the server would refuse it
     await expect(row).toContainText("Live");
+    // A board that kept what it drew through the restart isn't flagged as
+    // downloading the same screens again and again
+    await expect(row).not.toContainText("Re-downloading");
     await shot("4-hymn-boards.png");
   } finally {
     await admin.forgetBoard(board.id);

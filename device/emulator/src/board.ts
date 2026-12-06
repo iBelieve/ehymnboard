@@ -148,8 +148,6 @@ export class Board {
   serial = "";
   /** The host's end of the USB serial port, while the firmware has one. */
   #cdc?: USBCDC;
-  /** The firmware's waiting OUT (host to device) reads, by endpoint, held until there's something to send. */
-  readonly #pendingReads = new Map<number, () => void>();
   boots = 0;
   flashWrites = 0;
   /** REASON for the watchdog reset run() should do next, or 0. */
@@ -288,20 +286,6 @@ export class Board {
   attachSerial(mcu: RP2040) {
     const cdc = new USBCDC(mcu.usbCtrl);
     this.#cdc = cdc;
-    this.#pendingReads.clear();
-    // USBCDC answers every OUT (host to device) poll at once, with zero bytes
-    // if nothing was typed, so TinyUSB would re-arm the endpoint every 10 us
-    // and the CPU never sleep. Like a real host, NAK them (hold the read)
-    // until typeSerial() has something to send.
-    const answer = mcu.usbCtrl.onEndpointRead;
-    mcu.usbCtrl.onEndpointRead = (endpoint, size) => {
-      const read = () => answer?.(endpoint, size);
-      if (cdc.txFIFO.itemCount > 0) {
-        read();
-      } else {
-        this.#pendingReads.set(endpoint, read);
-      }
-    };
     cdc.onSerialData = (bytes) => {
       const text = new TextDecoder().decode(bytes);
       this.serial += text;
@@ -327,14 +311,11 @@ export class Board {
     if (cdc.txFIFO.itemCount + bytes.length > cdc.txFIFO.size) {
       throw new Error(`typed ${bytes.length} bytes, more than the USB FIFO has room for`);
     }
+    // USBCDC holds the firmware's OUT (host to device) reads while it has
+    // nothing to send, as a real host NAKs them, and answers a held one as
+    // soon as a byte comes; the firmware reads the rest as it re-arms.
     for (const byte of bytes) {
       cdc.sendSerialByte(byte);
-    }
-    // USBCDC only answers its own OUT endpoint's read; the others stay waiting
-    const reads = [...this.#pendingReads.values()];
-    this.#pendingReads.clear();
-    for (const read of reads) {
-      read();
     }
   }
 

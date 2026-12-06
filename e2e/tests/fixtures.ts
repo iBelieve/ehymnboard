@@ -31,6 +31,7 @@ import {
 } from "@playwright/test";
 import { tunnelTo } from "../../device/emulator/src/backend.ts";
 import { Emulator } from "../../device/emulator/src/emulator.ts";
+import { EMULATED_BOARD_ID } from "../playwright.config.ts";
 import { toPng } from "./frames.ts";
 import { FakeGitHub } from "./github.ts";
 
@@ -81,9 +82,8 @@ export async function publishRelease(
 }
 
 /**
- * A Firmware cell's text on `version`. A rollback stays noted under the
- * version until a board next installs one, as it may from a run before on
- * a server other than the tests' own.
+ * A Firmware cell's text on `version`, whatever is noted under it (a
+ * rollback stays noted until the board next installs a version).
  */
 export function onVersion(version: string) {
   return new RegExp(`^${version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`);
@@ -410,6 +410,20 @@ export class Board {
 }
 
 /**
+ * Makes the server forget the emulated board, if it knows it: each test's
+ * board boots on blank flash, a new board, though they all report the same
+ * id. Otherwise the server would take them for one board that forgets what
+ * it drew (the Hymn Boards page's "Re-downloading every poll" warning), and
+ * a name or secret one test gave it would carry over to the next.
+ */
+async function forgetBoard(request: APIRequestContext) {
+  const response = await request.delete(`/api/boards/${EMULATED_BOARD_ID}`);
+  if (!response.ok() && response.status() !== 404) {
+    throw new Error(`removing the board failed: ${response.status()} ${await response.text()}`);
+  }
+}
+
+/**
  * `admin` is the admin page; `backend` is the server's origin; `board`
  * boots a fresh board (blank flash) per test, and its logs and every frame
  * it showed are attached to the report. Before the board boots, and again
@@ -472,6 +486,7 @@ export const test = base.extend<
   board: async ({ backend, request }, use, testInfo) => {
     const release = buildRelease();
     await publishRelease(request, release.version, release.bundle);
+    await forgetBoard(request);
     const board = new Board(backend);
     await use(board);
     // Gone, as a board that lost power is: the next test's board is new
