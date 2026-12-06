@@ -20,6 +20,7 @@ import {
   sameHash,
   type BoardRecord,
 } from "./boards";
+import { bundleRelease } from "./firmware";
 import { partialRefreshFor, requireBoardSecretFor } from "./flags";
 import { migrate } from "./migrations";
 import { REDRAW_HOUR, redrawDue, redrawTimeZone } from "./redraw";
@@ -100,7 +101,10 @@ export const STUCK_ETAG_DOWNLOADS = 3;
 
 type StoredScreen = { etag: string; buffer: ArrayBuffer };
 type ScreenRow = StoredScreen & { id: number };
-type FirmwareRow = FirmwareInfo & { image: ArrayBuffer };
+type FirmwareRow = Omit<FirmwareInfo, "signed"> & {
+  image: ArrayBuffer;
+  release_number: number | null;
+};
 
 export type ImageResult =
   | { status: 304; etag: string; board: BoardLabel }
@@ -623,11 +627,16 @@ export class HymnBoard extends DurableObject<Env> {
   }
 
   getFirmwareInfo(): FirmwareInfo | null {
-    return (
-      this.sql
-        .exec<FirmwareInfo>("SELECT version, size, sha256, uploaded_at FROM firmware WHERE id = 1")
-        .toArray()[0] ?? null
-    );
+    const row = this.sql
+      .exec<Omit<FirmwareRow, "image">>(
+        "SELECT version, size, sha256, uploaded_at, release, release_number FROM firmware WHERE id = 1",
+      )
+      .toArray()[0];
+    if (!row) {
+      return null;
+    }
+    const { release_number: releaseNumber, ...info } = row;
+    return { ...info, signed: releaseNumber !== null };
   }
 
   /** The firmware image, and how the board asking for it is known. */
@@ -639,22 +648,79 @@ export class HymnBoard extends DurableObject<Env> {
     return this.sql.exec<FirmwareRow>("SELECT * FROM firmware WHERE id = 1").toArray()[0] ?? null;
   }
 
+  /** Offers uploaded firmware to the boards. */
   async saveFirmware(version: string, image: ArrayBuffer): Promise<FirmwareInfo> {
-    const digest = await crypto.subtle.digest("SHA-256", image);
+    const sha256 = toHex(await crypto.subtle.digest("SHA-256", image));
+    return this.#offer(version, image, sha256, null);
+  }
+
+  /**
+   * Offers the firmware of the GitHub release tagged `tag`, whose images
+   * releases.ts checked, unless it's an older release than the firmware
+   * offered now: a board never installs an older release than its own, so
+   * it would refuse it. Answers why not, if it isn't offered.
+   */
+  async installRelease(
+    version: string,
+    image: ArrayBuffer,
+    tag: string,
+  ): Promise<FirmwareInfo | string> {
+    const sha256 = toHex(await crypto.subtle.digest("SHA-256", image));
+    // Checked after the await, so no other upload comes between it and the offer
+    const offered = this.#offeredRelease();
+    const release = bundleRelease(new Uint8Array(image));
+    if (offered !== null && (release === null || release < offered)) {
+      return `${tag} is an older release than the firmware the boards are offered now, which they'd refuse`;
+    }
+    return this.#offer(version, image, sha256, tag);
+  }
+
+  /**
+   * The release number of the firmware offered now, if it's signed. Firmware
+   * saved before release numbers were stored (schema step 4), or by an older
+   * build after a rollback, has none stored, so it's read from the image.
+   */
+  #offeredRelease(): number | null {
+    const row = this.sql
+      .exec<{
+        release_number: number | null;
+      }>("SELECT release_number FROM firmware WHERE id = 1")
+      .toArray()[0];
+    if (!row || row.release_number !== null) {
+      return row?.release_number ?? null;
+    }
+    const stored = this.sql
+      .exec<{ image: ArrayBuffer }>("SELECT image FROM firmware WHERE id = 1")
+      .toArray()[0];
+    return stored ? bundleRelease(new Uint8Array(stored.image)) : null;
+  }
+
+  async #offer(
+    version: string,
+    image: ArrayBuffer,
+    sha256: string,
+    release: string | null,
+  ): Promise<FirmwareInfo> {
+    const releaseNumber = bundleRelease(new Uint8Array(image));
     const info: FirmwareInfo = {
       version,
       size: image.byteLength,
-      sha256: toHex(digest),
+      sha256,
       uploaded_at: new Date().toISOString(),
+      release,
+      signed: releaseNumber !== null,
     };
     this.sql.exec(
-      `INSERT OR REPLACE INTO firmware (id, version, size, sha256, uploaded_at, image)
-       VALUES (1, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO firmware
+         (id, version, size, sha256, uploaded_at, image, release, release_number)
+       VALUES (1, ?, ?, ?, ?, ?, ?, ?)`,
       info.version,
       info.size,
       info.sha256,
       info.uploaded_at,
       image,
+      info.release,
+      releaseNumber,
     );
     await this.broadcastState();
     return info;

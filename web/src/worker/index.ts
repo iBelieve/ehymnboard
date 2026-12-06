@@ -9,14 +9,12 @@ import {
   pingHealthcheck,
 } from "./boards";
 
-import { slotImage, uploadError } from "./firmware";
+import { FIRMWARE_VERSION_PATTERN, slotImage, uploadError } from "./firmware";
+import { fetchRelease, listReleases } from "./releases";
 import { STUCK_ETAG_DOWNLOADS } from "./hymn-board";
 import * as accounts from "./accounts";
 
 export { HymnBoard } from "./hymn-board";
-
-// Must match the device: versions are at most 47 characters.
-const FIRMWARE_VERSION_PATTERN = /^[0-9A-Za-z._-]{1,47}$/;
 
 const MAX_LINE_LENGTH = 100;
 
@@ -533,6 +531,34 @@ app.post("/firmware", requireAdmin, async (c) => {
   const info = await board(c.env).saveFirmware(version, data);
   console.log(`Firmware ${version} uploaded (${info.size} bytes) by ${c.get("viewer").email}`);
   return c.text(`Uploaded firmware ${version}\n`, 201);
+});
+
+// The newest firmware releases on GitHub (releases.ts), to install one
+app.get("/api/releases", requireAdmin, async (c) => {
+  const releases = await listReleases(c.env);
+  return typeof releases === "string" ? c.text(`${releases}\n`, 502) : c.json(releases);
+});
+
+// Offers a GitHub release's firmware to the boards, as uploading it would,
+// once its images are checked against the release key
+app.post("/api/releases/install", requireAdmin, async (c) => {
+  const body: unknown = await c.req.json().catch(() => null);
+  const tag = field(body, "tag");
+  if (typeof tag !== "string" || tag === "") {
+    return c.text("Missing tag\n", 400);
+  }
+  const found = await fetchRelease(c.env, tag);
+  if (typeof found === "string") {
+    return c.text(`${found}\n`, 422);
+  }
+  const info = await board(c.env).installRelease(found.version, found.bundle.buffer, tag);
+  if (typeof info === "string") {
+    return c.text(`${info}\n`, 409);
+  }
+  console.log(
+    `Firmware ${info.version} (${info.size} bytes) installed from release ${tag} by ${c.get("viewer").email}`,
+  );
+  return c.json(await getState(c.env));
 });
 
 // Everything else is the React admin, served from static assets. It holds

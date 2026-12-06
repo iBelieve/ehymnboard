@@ -1,4 +1,4 @@
-import type { BoardState } from "../shared/api";
+import type { BoardState, Release } from "../shared/api";
 import type { Lines } from "../shared/screen";
 import { refreshViewer } from "./auth";
 
@@ -21,6 +21,24 @@ async function check(res: Response): Promise<Response> {
 
 export async function fetchState(): Promise<BoardState> {
   return json<BoardState>(await fetch("/api/state"));
+}
+
+/** The newest firmware releases on GitHub (admins only). */
+export async function fetchReleases(): Promise<Release[]> {
+  return json<Release[]>(await fetch("/api/releases"));
+}
+
+/**
+ * Offers the release tagged `tag` to every board (admins only), once the
+ * server has checked its signatures.
+ */
+export async function installRelease(tag: string): Promise<BoardState> {
+  const res = await fetch("/api/releases/install", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tag }),
+  });
+  return json<BoardState>(res);
 }
 
 export async function saveLines(lines: Lines): Promise<BoardState> {

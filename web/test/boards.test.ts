@@ -18,7 +18,7 @@ import { ENROLL_WINDOW_MS } from "../src/worker/boards";
 import { REQUIRE_BOARD_SECRET_FLAG } from "../src/worker/flags";
 import { deleteFlag, setBoardFlag } from "./flagship";
 import { type Ping, recordPings } from "./healthchecks";
-import { BASE, signInAsAdmin } from "./signIn";
+import { BASE, jsonRequest, signInAsAdmin } from "./signIn";
 
 const LEFT = "E6614103E71F8D26";
 const RIGHT = "E661A4D41787452B";
@@ -112,13 +112,7 @@ async function connect(deviceId: string, secret?: string): Promise<number> {
 
 /** An admin's JSON request. */
 function admin(method: string, path: string, body?: unknown, auth = AUTH) {
-  return exports.default.fetch(
-    new Request(`${BASE}${path}`, {
-      method,
-      headers: { ...auth, Origin: BASE, "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    }),
-  );
+  return jsonRequest(method, path, body, auth);
 }
 
 async function state(): Promise<BoardState> {

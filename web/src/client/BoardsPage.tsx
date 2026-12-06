@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { BoardState, DeviceWithName, Viewer } from "../shared/api";
 import { fetchState, resetSecret } from "./api";
 import { prettyDate } from "./prettyDate";
+import { Releases } from "./Releases";
 import { Section, SettingsPage } from "./Settings";
 
 const REFRESH_MS = 10_000;
@@ -91,8 +92,17 @@ export function BoardsPage({ viewer }: { viewer: Viewer }) {
         {state?.firmware && (
           <p className="mt-4 text-sm opacity-75">
             Latest firmware {state.firmware.version} (uploaded{" "}
-            {prettyDate(state.firmware.uploaded_at, now)})
+            {prettyDate(state.firmware.uploaded_at, now)}
+            {state.firmware.release && <>, release {state.firmware.release}</>})
           </p>
+        )}
+        {viewer.role === "admin" && state && (
+          <Releases
+            offered={state.firmware?.release ?? null}
+            unsigned={state.firmware?.signed === false}
+            now={now}
+            onInstalled={() => reload.current?.()}
+          />
         )}
       </Section>
     </SettingsPage>

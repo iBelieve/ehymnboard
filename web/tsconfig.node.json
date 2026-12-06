@@ -16,6 +16,7 @@
     "test/boardConsole.test.ts",
     "test/firmware.test.ts",
     "test/bundle.ts",
+    "test/signed.ts",
     "src/worker/firmware.ts"
   ]
 }
