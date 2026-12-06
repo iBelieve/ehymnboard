@@ -159,6 +159,19 @@ describe("device status", () => {
     expect(pings.map((p) => p.body)).toEqual(["Installed firmware v2"]);
   });
 
+  test("a rollback fails the board's check, in place of the watchdog's", async () => {
+    await get(
+      `/device_booted?device_id=${LEFT}&watchdog_caused_reboot=1&firmware_version=v1&ota_status=rolled_back&ota_version=v2`,
+    );
+    await settle();
+    expect(pings).toEqual([
+      {
+        url: "https://hc-ping.com/a717c5f0-8a83-45f9-92a7-c79a21a437b4/fail",
+        body: "Firmware v2 failed and was rolled back",
+      },
+    ]);
+  });
+
   test("an OTA status without a valid version is an ordinary boot", async () => {
     const right = "E661A4D41787452B";
     await get(`/device_booted?device_id=${right}&watchdog_caused_reboot=1&ota_status=updated`);
