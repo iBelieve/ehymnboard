@@ -130,6 +130,19 @@ describe("the admin's list of releases", () => {
     expect(fetched).toEqual([{ url: LIST, auth: null }]);
   });
 
+  test("names an untitled release by its tag, less releases/", async () => {
+    publish(TAG, { "notes.txt": "no firmware" });
+    publish("v1.0", { "notes.txt": "no firmware" });
+    for (const r of releases) {
+      r.name = "";
+    }
+    const res = await admin("GET", "/api/releases");
+    expect((await res.json<Release[]>()).map((r) => [r.tag, r.name])).toEqual([
+      [TAG, TAG.slice("releases/".length)],
+      ["v1.0", "v1.0"],
+    ]);
+  });
+
   test("says so when GitHub won't answer", async () => {
     listStatus = 403;
     const res = await admin("GET", "/api/releases");

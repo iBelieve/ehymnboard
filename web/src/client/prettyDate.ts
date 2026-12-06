@@ -1,5 +1,8 @@
-/** "just now", "5 minutes ago", "on 20 Nov 26", like the Flask admin. */
-export function prettyDate(iso: string, now = new Date()): string {
+/**
+ * "just now", "5 minutes ago", "on 20 Nov 26", like the Flask admin. Without
+ * `on` (in a column of dates, say), an older date is just "20 Nov 26".
+ */
+export function prettyDate(iso: string, now = new Date(), { on = true } = {}): string {
   const date = new Date(iso);
   // A browser clock a little behind the server's would otherwise make recent
   // times look like future dates.
@@ -10,7 +13,8 @@ export function prettyDate(iso: string, now = new Date()): string {
   if (days > 7) {
     const month = date.toLocaleString("en-US", { month: "short" });
     const day = String(date.getDate()).padStart(2, "0");
-    return `on ${day} ${month} ${String(date.getFullYear()).slice(2)}`;
+    const absolute = `${day} ${month} ${String(date.getFullYear()).slice(2)}`;
+    return on ? `on ${absolute}` : absolute;
   }
   if (days === 1) return "1 day ago";
   if (days > 1) return `${days} days ago`;

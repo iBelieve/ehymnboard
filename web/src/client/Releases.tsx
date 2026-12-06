@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Release } from "../shared/api";
 import { fetchReleases, installRelease } from "./api";
 import { prettyDate } from "./prettyDate";
+import { STACKED_ON_PHONES } from "./stackedTable";
 
 type RowProps = {
   /** The tag of the release the boards are offered, if any. */
@@ -35,25 +36,60 @@ export function Releases(props: Omit<RowProps, "installing" | "setInstalling">) 
   }, []);
   return (
     <div className="mt-6">
-      <h2 className="mb-2 font-semibold">Releases</h2>
+      <h2 id="releases" className="mb-2 font-semibold">
+        Releases
+      </h2>
       {error && <div className="text-error mb-2 text-sm">{error}</div>}
       {releases?.length === 0 && <p className="text-sm opacity-75">No releases yet.</p>}
       {releases && releases.length > 0 && (
-        <ul className="divide-base-300 divide-y text-sm">
-          {releases.map((release) => (
-            <ReleaseRow
-              key={release.tag}
-              release={release}
-              {...props}
-              installing={installing}
-              setInstalling={setInstalling}
-            />
-          ))}
-        </ul>
+        // On a phone each release is a block of labelled lines, as each board
+        // is in the table above.
+        <div className="overflow-x-auto">
+          <table
+            className={`table ${STACKED_ON_PHONES} ${BETWEEN_RELEASES}`}
+            aria-labelledby="releases"
+          >
+            <thead>
+              <tr>
+                <th>Release</th>
+                <th>Tag</th>
+                <th>Published</th>
+                {/* Wide enough for Install on every board and Cancel, so the columns
+                    stay put when they show; only from md, as narrower the
+                    other columns can't make room for it */}
+                <th className="text-right md:min-w-56">Firmware</th>
+              </tr>
+            </thead>
+            {releases.map((release) => (
+              <ReleaseRow
+                key={release.tag}
+                release={release}
+                {...props}
+                installing={installing}
+                setInstalling={setInstalling}
+              />
+            ))}
+          </table>
+        </div>
       )}
     </div>
   );
 }
+
+/**
+ * Each release is a `tbody` of its row and, under it, any warning or error
+ * across the table. daisyUI rules a line under every row of a `tbody` but its
+ * last, so this moves the line from under a release's row to under its
+ * `tbody` (on a phone, where the cells have no lines, under its block).
+ */
+const BETWEEN_RELEASES = [
+  "[&_tbody>tr:not(:last-child)>td]:border-b-0",
+  "sm:[&_tbody:not(:last-child)>tr:last-child>td]:border-b",
+  "sm:[&_tbody:not(:last-child)>tr:last-child>td]:border-base-content/5",
+  "max-sm:[&_tbody:not(:last-child)>tr:last-child]:border-b",
+  "max-sm:[&_tbody:not(:last-child)>tr:last-child]:border-base-content/5",
+  "max-sm:[&_tbody>tr:not(:first-child)]:pt-0",
+].join(" ");
 
 function ReleaseRow({
   release,
@@ -77,60 +113,85 @@ function ReleaseRow({
       });
   };
   return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
-      <a className="link font-medium" href={release.url} target="_blank" rel="noreferrer">
-        {release.name}
-      </a>
-      {release.name !== release.tag && <span className="opacity-60">{release.tag}</span>}
-      {release.publishedAt && (
-        <span className="opacity-60" title={new Date(release.publishedAt).toLocaleString()}>
-          {prettyDate(release.publishedAt, now)}
-        </span>
+    <tbody>
+      <tr>
+        <td>
+          <a className="link font-medium" href={release.url} target="_blank" rel="noreferrer">
+            {release.name}
+          </a>
+        </td>
+        <td data-label="Tag" className="whitespace-nowrap">
+          <span className="opacity-60">{release.tag}</span>
+        </td>
+        <td data-label="Published" className="whitespace-nowrap">
+          {release.publishedAt ? (
+            <span title={new Date(release.publishedAt).toLocaleString()}>
+              {prettyDate(release.publishedAt, now, { on: false })}
+            </span>
+          ) : (
+            <span className="opacity-40">–</span>
+          )}
+        </td>
+        <td data-label="Firmware" className="whitespace-nowrap">
+          {/* Wraps Cancel under Install on a phone too narrow for both and the label */}
+          <div className="flex flex-wrap items-center justify-end gap-1">
+            {release.tag === offered ? (
+              <span
+                className="badge badge-success badge-sm"
+                title="The boards are offered this release; the boards' Firmware column, above, shows which run it"
+              >
+                Offered to the boards
+              </span>
+            ) : !release.installable ? (
+              <span
+                className="opacity-60"
+                title="release.yml attaches the firmware once it's signed"
+              >
+                No firmware attached
+              </span>
+            ) : confirming ? (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-xs"
+                  disabled={installing !== undefined}
+                  title="The boards install it when they next check, and their panels stay as they are"
+                  onClick={install}
+                >
+                  {busy ? "Installing…" : "Install on every board"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  disabled={busy}
+                  onClick={() => setConfirming(false)}
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-xs"
+                disabled={installing !== undefined}
+                onClick={() => setConfirming(true)}
+              >
+                Install…
+              </button>
+            )}
+          </div>
+        </td>
+      </tr>
+      {error && (
+        <tr>
+          <td colSpan={4} className="pt-0">
+            {/* As wide as the row, without widening any column: in a table's
+                automatic layout a spanning cell's text resizes the columns it
+                spans, so they'd move when an error shows */}
+            <div className="text-error sm:w-0 sm:min-w-full">{error}</div>
+          </td>
+        </tr>
       )}
-      <span className="ml-auto flex items-center gap-1">
-        {release.tag === offered ? (
-          <span
-            className="badge badge-success badge-sm"
-            title="The boards are offered this release; the Firmware column shows which run it"
-          >
-            Offered to the boards
-          </span>
-        ) : !release.installable ? (
-          <span className="opacity-60" title="release.yml attaches the firmware once it's signed">
-            No firmware attached
-          </span>
-        ) : confirming ? (
-          <>
-            <button
-              type="button"
-              className="btn btn-primary btn-xs"
-              disabled={installing !== undefined}
-              title="The boards install it when they next check, and their panels stay as they are"
-              onClick={install}
-            >
-              {busy ? "Installing…" : "Install on every board"}
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-xs"
-              disabled={busy}
-              onClick={() => setConfirming(false)}
-            >
-              Cancel
-            </button>
-          </>
-        ) : (
-          <button
-            type="button"
-            className="btn btn-xs"
-            disabled={installing !== undefined}
-            onClick={() => setConfirming(true)}
-          >
-            Install…
-          </button>
-        )}
-      </span>
-      {error && <div className="text-error w-full">{error}</div>}
-    </li>
+    </tbody>
   );
 }
