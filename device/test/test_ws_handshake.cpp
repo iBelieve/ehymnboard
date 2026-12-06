@@ -187,3 +187,13 @@ TEST(WsHandshake, ResponseStatus)
     EXPECT_EQ(ws::response_status("HTTP/1.1 1011 Nope"), 0);
     EXPECT_EQ(ws::response_status("HTTP/1.0 101 Old"), 0);
 }
+
+TEST(WsHandshake, RequestCarriesTheBearerOverTlsOnly)
+{
+    const auto secure = ws::build_upgrade_request("example.com", 443, true, "/ws", RFC_KEY, "", "abc123");
+    EXPECT_NE(secure.find("\r\nAuthorization: Bearer abc123\r\n\r\n"), std::string::npos);
+    const auto plain = ws::build_upgrade_request("example.com", 80, false, "/ws", RFC_KEY, "", "abc123");
+    EXPECT_EQ(plain.find("Authorization"), std::string::npos);
+    const auto none = ws::build_upgrade_request("example.com", 443, true, "/ws", RFC_KEY, "", "");
+    EXPECT_EQ(none.find("Authorization"), std::string::npos);
+}

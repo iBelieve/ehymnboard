@@ -23,6 +23,7 @@
 #include <optional>
 #include <string>
 
+#include "config_store.h"
 #include "firmware_version.h"
 #include "http_headers.h"
 #include "long_watchdog.h"
@@ -131,7 +132,7 @@ std::optional<std::string> fetch_target_version()
     const std::string path = "/firmware/latest" + ota_query();
 
     cyw43_arch_lwip_begin();
-    const auto ret = httpc_get_file_dns(SERVER_HOST, SERVER_PORT, path.c_str(), &settings, on_version_check_data,
+    const auto ret = httpc_get_file_dns(server_host(), SERVER_PORT, path.c_str(), &settings, on_version_check_data,
                                         &version_check, nullptr);
     cyw43_arch_lwip_end();
 
@@ -190,7 +191,7 @@ std::optional<std::string> fetch_target_version()
 // layer counts them against the window until we acknowledge them.)
 constexpr size_t STAGING_SIZE = 18 * 1024;
 static_assert(STAGING_SIZE >= TCP_WND, "Staging buffer must hold a full TCP window");
-// Flash pages, which are also whole AES blocks
+// Flash pages
 constexpr size_t PAGE_SIZE = 256;
 static_assert(STAGING_SIZE % PAGE_SIZE == 0, "Staging buffer must hold whole flash pages");
 
@@ -338,7 +339,7 @@ bool start_download(const std::string &version)
 
     cyw43_arch_lwip_begin();
     const auto ret =
-        httpc_get_file_dns(SERVER_HOST, SERVER_PORT, path.c_str(), &settings, on_download_data, &download, nullptr);
+        httpc_get_file_dns(server_host(), SERVER_PORT, path.c_str(), &settings, on_download_data, &download, nullptr);
     cyw43_arch_lwip_end();
 
     if (ret != ERR_OK)
@@ -525,6 +526,11 @@ static bool awaiting_commit()
     return !firmware_committed && booted_after_update;
 }
 
+bool ota_awaiting_commit()
+{
+    return awaiting_commit();
+}
+
 // Whether newly installed firmware can make an https:// request (a version
 // check), tried every half minute while the socket is live. Any answer from
 // the server will do, even an error status: that's the server's trouble, not
@@ -562,6 +568,28 @@ static bool commit_check_passed()
     return false;
 }
 
+// A version whose image was refused (unsigned, badly signed, for the other
+// slot, older): the server would hand out the same image again, so it isn't
+// downloaded again for a while, unless the server offers another version.
+// Not for good, as an admin may upload a fixed image under the same version.
+static std::string refused_version;
+static absolute_time_t refused_until;
+static constexpr int64_t REFUSAL_US = 6LL * 60 * 60 * 1000 * 1000;
+
+static bool refused(const std::string &version)
+{
+    return version == refused_version && absolute_time_diff_us(get_absolute_time(), refused_until) > 0;
+}
+
+static bool refuse_update(const std::string &version, const char *why)
+{
+    printf("OTA: refusing the image: %s\n", why);
+    discard_update();
+    refused_version = version;
+    refused_until = make_timeout_time_us(REFUSAL_US);
+    return true;
+}
+
 // Asks the server for a firmware update and installs it if there is one.
 // Returns false if that failed part way (worth trying again soon).
 static bool ota_check_for_update()
@@ -591,6 +619,12 @@ static bool ota_check_for_update()
         return true;
     }
 
+    if (refused(version))
+    {
+        printf("OTA: server offers %s, whose image was refused, skipping\n", version.c_str());
+        return true;
+    }
+
     if (!can_install_updates())
     {
         // Moving to the A/B bootloader failed when this firmware committed;
@@ -602,15 +636,12 @@ static bool ota_check_for_update()
 
     printf("OTA: updating from %s to %s\n", FIRMWARE_VERSION, version.c_str());
 
-    if (!begin_update())
-    {
-        printf("OTA: couldn't set up decryption\n");
-        return false;
-    }
+    begin_update();
 
     const auto size = download_image(version);
     if (size == 0)
     {
+        discard_update();
         // A 404: the server has no image for this slot (a single image, for
         // boards on pico_fota_bootloader), so it's no use asking again soon
         if (download.complete && download.status_code == 404)
@@ -623,16 +654,21 @@ static bool ota_check_for_update()
 
     long_watchdog_update();
 
-    if (!verify_update(size))
+    const auto check = check_update(size, version);
+    if (!check.failure.empty())
     {
-        printf("OTA: SHA-256 check failed, discarding image\n");
+        printf("OTA: couldn't check the image: %s\n", check.failure.c_str());
+        discard_update();
         return false;
+    }
+    if (!check.refusal.empty())
+    {
+        return refuse_update(version, check.refusal.c_str());
     }
 
     if (!update_runs_in_its_slot())
     {
-        printf("OTA: image isn't built for slot %s, discarding it\n", update_slot() == 0 ? "A" : "B");
-        return false;
+        return refuse_update(version, update_slot() == 0 ? "it isn't built for slot A" : "it isn't built for slot B");
     }
 
     printf("OTA: downloaded and verified %u bytes, installing %s\n", (unsigned)size, version.c_str());
@@ -663,7 +699,7 @@ static bool new_offer(bool live, const std::string &offered_version)
 {
     static std::string last_offer;
     if (!live || offered_version.empty() || offered_version == FIRMWARE_VERSION || offered_version == last_offer ||
-        offered_version == rejected_version())
+        offered_version == rejected_version() || refused(offered_version))
     {
         return false;
     }

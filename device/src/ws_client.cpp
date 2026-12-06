@@ -59,7 +59,8 @@ WsClient::WsClient(uint8_t *buffer, std::size_t capacity, Listener &listener)
 {
 }
 
-bool WsClient::connect(const char *host, uint16_t port, std::string_view target, altcp_allocator_t *tls)
+bool WsClient::connect(const char *host, uint16_t port, std::string_view target, altcp_allocator_t *tls,
+                       std::string_view bearer)
 {
     cyw43_arch_lwip_begin();
 
@@ -73,6 +74,7 @@ bool WsClient::connect(const char *host, uint16_t port, std::string_view target,
     port_ = port;
     tls_ = tls;
     target_ = std::string(target);
+    bearer_ = std::string(bearer);
     head_.clear();
     clear_tx();
     close_sent_ = false;
@@ -167,7 +169,7 @@ err_t WsClient::on_connected(void *arg, [[maybe_unused]] struct altcp_pcb *pcb, 
 
     self->state_ = State::HANDSHAKE;
     const auto request = ws::build_upgrade_request(self->host_, self->port_, self->tls_ != nullptr, self->target_,
-                                                   self->key_, HTTPC_CLIENT_AGENT);
+                                                   self->key_, HTTPC_CLIENT_AGENT, self->bearer_);
     self->tx_.insert(self->tx_.end(), request.begin(), request.end());
     if (!self->flush())
     {

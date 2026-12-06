@@ -18,6 +18,8 @@
 
 #include "board_link.h"
 #include "board_messages.h"
+#include "config_store.h"
+#include "console.h"
 #include "fetch_image.h"
 #include "firmware_version.h"
 #include "healthchecks.h"
@@ -432,7 +434,7 @@ static void act(ConnectionPolicy &policy, BoardLink &link, uint64_t now)
     case ConnectionPolicy::Action::CONNECT: {
         printf("WS: connecting...\n");
         const auto path = build_request_path("/ws", current_device_status()) + "&proto=1";
-        if (!link.client().connect(SERVER_HOST, SERVER_PORT, path, server_tls_allocator()))
+        if (!link.client().connect(server_host(), SERVER_PORT, path, server_tls_allocator(), board_secret_hex()))
         {
             policy.on_closed(now);
         }
@@ -522,6 +524,7 @@ int main()
     long_watchdog_enable(60 /* seconds */);
 
     unique_board_id = get_unique_board_id();
+    console_handle_boot();
 
     sleep_ms(3000);
 
@@ -531,6 +534,10 @@ int main()
 #ifdef EHYMNBOARD_TEST_ROOT_CA
     printf("WARNING: test build, trusts the emulator's test CA: don't run it on a board\n");
 #endif
+
+    // Before anything talks to the server or takes a console command
+    config_load();
+    config_seed(build_networks());
 
     if (!flash_saved_state->is_valid())
     {
@@ -548,7 +555,11 @@ int main()
 
     printf("Saved state version=%d, write count=%d\n", flash_saved_state->version, flash_saved_state->write_count);
 
-    if (watchdog_caused_reboot())
+    if (rebooted_from_console())
+    {
+        printf("Rebooted from the console\n");
+    }
+    else if (watchdog_caused_reboot())
     {
         printf("Rebooted due to watchdog timeout!\n");
     }
@@ -626,6 +637,6 @@ int main()
 
         ota_loop(board.policy.state() == ConnectionPolicy::State::LIVE, board.offered_version);
 
-        sleep_ms(LOOP_MS);
+        console_sleep_ms(LOOP_MS);
     }
 }

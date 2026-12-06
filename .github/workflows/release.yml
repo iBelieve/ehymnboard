@@ -1,0 +1,190 @@
+name: Release
+
+# Builds and signs the firmware for a GitHub release when it's published, and
+# attaches it (device/README.md, "Releases"): the OTA bundle to install on
+# boards from the admin, the UF2s to flash a new board over USB, the version
+# and SHA256SUMS. A release holds no secret: it's built with no WiFi networks
+# (each board keeps its own), no AES key and no test CA, and
+# tools/check_release.py checks it before it's attached.
+#
+# The signing key (OTA_SIGNING_KEY, the release key's private half, PEM) is a
+# secret of the `release` environment, whose required reviewer approves each
+# run, so no tag or workflow change signs anything on its own. Only the sign
+# job has it, and it runs no build tools: the firmware is built, unsigned, in
+# a job without it. Only the attach job may write to the repository. It
+# releases only a commit on master that CI passed ("All green"), and only
+# while the boards' trusted roots still verify the live server.
+#
+# Immutable releases (a repository setting) must stay off: the files are
+# attached after the release is published.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  # The live server's certificate chain against the roots a release trusts
+  roots:
+    uses: ./.github/workflows/check-tls-roots.yml
+
+  # The release's commit is on master, and CI passed on it: waits for CI if
+  # it's still running, as after a merge (up to an hour: CI's longest path,
+  # firmware then e2e then All green, may take 55 minutes)
+  green:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    permissions:
+      checks: read
+      contents: read
+    steps:
+      - name: Check the commit is on master and "All green" passed on it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          MASTER: ${{ github.event.repository.default_branch }}
+        run: |
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$MASTER...$SHA" --jq .status)"
+          if [ "$status" != identical ] && [ "$status" != behind ]; then
+            echo "::error::$SHA isn't on $MASTER: release a commit on it"
+            exit 1
+          fi
+          for _ in $(seq 60); do
+            # A failed request is asked again, not taken for CI's result
+            if ! conclusions="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=All%20green" \
+              --jq '[.check_runs[] | .conclusion // "pending"] | join(" ")')"; then
+              sleep 60
+              continue
+            fi
+            case " $conclusions " in
+              *" success "*) echo "All green passed on $SHA"; exit 0 ;;
+              *" pending "* | "  ") sleep 60 ;;
+              *)
+                echo "::error::CI's \"All green\" didn't pass on $SHA ($conclusions): re-run it, then this"
+                exit 1
+                ;;
+            esac
+          done
+          echo "::error::CI's \"All green\" didn't finish on $SHA in an hour"
+          exit 1
+
+  # The firmware, unsigned, with no secrets in the job
+  build:
+    needs: [roots, green]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: device
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - uses: ./.github/actions/build-firmware
+        with:
+          release: "true"
+
+      - name: Gather the files to sign and attach
+        working-directory: device/build
+        run: |
+          mkdir ../release
+          cp ehymnboard.bin ehymnboard_b.bin ehymnboard.uf2 ehymnboard_bootloader.uf2 \
+            firmware_version.txt firmware_release.txt ehymnboard_release_build.txt ../release/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned
+          path: device/release
+          if-no-files-found: error
+
+  # Signs both slots' images, with only Python and pycryptodome running
+  # while the key is on disk, and checks the release
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    defaults:
+      run:
+        working-directory: device
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # v10.4.0, by commit: it runs before the key is written, but in the
+      # job that has it
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+
+      - name: Install pycryptodome
+        run: uv sync
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned
+          path: device/release
+
+      - name: Sign
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+        run: |
+          if [ -z "$OTA_SIGNING_KEY" ]; then
+            echo "::error::The release environment has no OTA_SIGNING_KEY secret"
+            exit 1
+          fi
+          key="$RUNNER_TEMP/ota-signing.key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$OTA_SIGNING_KEY" > "$key")
+          # Refuses a key that isn't certs/ota-signing.pub.pem's private half
+          uv run python -I cmake/ota_image.py release --key "$key" --public-key certs/ota-signing.pub.pem release
+
+      # And that it doesn't trust the test CA (certs/test/root.pem's name,
+      # in every build that does)
+      - name: Check the release
+        run: >
+          uv run python -I ../tools/check_release.py release --public-key certs/ota-signing.pub.pem
+          --forbid "eHymnBoard Test Root CA"
+
+      - name: Gather the release's files
+        working-directory: device/release
+        run: |
+          mkdir ../attach
+          cp ehymnboard_ota_bundle.bin ehymnboard.uf2 ehymnboard_bootloader.uf2 firmware_version.txt ../attach/
+          cd ../attach
+          sha256sum ehymnboard_ota_bundle.bin ehymnboard.uf2 ehymnboard_bootloader.uf2 firmware_version.txt > SHA256SUMS
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: device/attach
+          if-no-files-found: error
+
+  attach:
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: release
+
+      - name: Attach the files to the release
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          sha256sum --check SHA256SUMS
+          gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY" \
+            ehymnboard_ota_bundle.bin ehymnboard.uf2 ehymnboard_bootloader.uf2 firmware_version.txt SHA256SUMS
