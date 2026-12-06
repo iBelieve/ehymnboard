@@ -139,11 +139,12 @@ function ReleaseRow({
           )}
         </td>
         <td data-label="Firmware" className="whitespace-nowrap">
-          <div className="flex items-center justify-end gap-1">
+          {/* Wraps Cancel under Install on a phone too narrow for both and the label */}
+          <div className="flex flex-wrap items-center justify-end gap-1">
             {release.tag === offered ? (
               <span
                 className="badge badge-success badge-sm"
-                title="The boards are offered this release; the Firmware column shows which run it"
+                title="The boards are offered this release; the boards' Firmware column, above, shows which run it"
               >
                 Offered to the boards
               </span>
@@ -190,14 +191,19 @@ function ReleaseRow({
       {(note || error) && (
         <tr>
           <td colSpan={4} className="pt-0">
-            {note && (
-              <div className="text-warning-content bg-warning/20 rounded px-2 py-1">
-                The boards are offered firmware from before signed releases now (the bridge, say). A
-                board still running firmware from before signing can't install a release, and keeps
-                downloading it: install one only once every board runs the bridge.
-              </div>
-            )}
-            {error && <div className="text-error">{error}</div>}
+            {/* As wide as the row, without widening any column: in a table's
+                automatic layout a spanning cell's text resizes the columns it
+                spans, so they'd move when the warning shows */}
+            <div className="sm:w-0 sm:min-w-full">
+              {note && (
+                <div className="text-warning-content bg-warning/20 rounded px-2 py-1">
+                  The boards are offered firmware from before signed releases now (the bridge, say).
+                  A board still running firmware from before signing can't install a release, and
+                  keeps downloading it: install one only once every board runs the bridge.
+                </div>
+              )}
+              {error && <div className="text-error">{error}</div>}
+            </div>
           </td>
         </tr>
       )}
