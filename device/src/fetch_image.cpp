@@ -19,18 +19,32 @@
 #include "fetch_image.h"
 
 #include <string>
+#include <vector>
 
 #include "config_store.h"
 #include "http_headers.h"
 #include "pico/async_context.h"
 #include "pico/cyw43_arch.h"
 #include "request_path.h"
+#include "shown_images.h"
 #include "tls.h"
 #include "utils.h"
 
-static size_t image_buffer_offset = 0;
-// Everything the server sent, including anything past the end of the buffer.
+// The image as it arrives, up to MAX_PACKED_IMAGE_BYTES. Allocated once, before
+// main(), and never freed: a block this big allocated per download could find
+// the heap too fragmented, after a while of TLS buffers coming and going
+// beside the images kept for partial refresh, and running out panics
+static std::vector<uint8_t> download = [] {
+    std::vector<uint8_t> buffer;
+    buffer.reserve(MAX_PACKED_IMAGE_BYTES);
+    return buffer;
+}();
+// Everything the server sent, including anything past MAX_PACKED_IMAGE_BYTES
 static size_t image_bytes_received = 0;
+
+// What lwIP's client gives as the length of a body without a Content-Length
+// (its HTTPC_CONTENT_LEN_INVALID)
+static constexpr u32_t NO_CONTENT_LENGTH = 0xFFFFFFFF;
 
 namespace
 {
@@ -40,6 +54,8 @@ struct FetchImageHttpRequest
     bool complete = false;
     httpc_result_t result = HTTPC_RESULT_ERR_UNKNOWN;
     u32_t status_code = 0;
+    // The body's Content-Length, if the server sent one
+    u32_t content_length = NO_CONTENT_LENGTH;
 
     // Captured from the response headers; only adopted by the caller once
     // the full image body has been received.
@@ -55,6 +71,7 @@ static err_t on_headers_received(httpc_state_t *connection, void *arg, struct pb
     FetchImageHttpRequest *req = (FetchImageHttpRequest *)arg;
     // Here rather than on the body, which a 304 doesn't have
     tls_remember_httpc_session(connection, arg, hdr, hdr_len, content_len);
+    req->content_length = content_len;
 
     // The headers can span several pbufs (and the last can hold the start of
     // the body), so copy exactly the header block out before parsing it.
@@ -75,22 +92,28 @@ static err_t on_headers_received(httpc_state_t *connection, void *arg, struct pb
     return ERR_OK;
 }
 
-static err_t on_http_data_received([[maybe_unused]] void *arg, struct altcp_pcb *conn, struct pbuf *p,
-                                   [[maybe_unused]] err_t err)
+static err_t on_http_data_received(void *arg, struct altcp_pcb *conn, struct pbuf *p, [[maybe_unused]] err_t err)
 {
     assert(arg);
+    const auto *req = static_cast<const FetchImageHttpRequest *>(arg);
 
-    const auto space_left = image_buffer.size() - image_buffer_offset;
-    const auto bytes_to_copy = p->tot_len < space_left ? p->tot_len : space_left;
-
-    // Once the buffer is full, keep accepting (and dropping) data so the
-    // connection finishes; fetch_image rejects the oversized image afterwards.
-    const auto bytes_copied = pbuf_copy_partial(p, image_buffer.data() + image_buffer_offset, bytes_to_copy, 0);
-
-    image_buffer_offset += bytes_copied;
     image_bytes_received += p->tot_len;
+    // Kept only if the server said how long it is and that's no longer than
+    // an image may take, so it fits the buffer's capacity. Otherwise (or past
+    // that length), keep accepting (and dropping) data so the connection
+    // finishes; fetch_image rejects the image afterwards
+    if (req->content_length <= MAX_PACKED_IMAGE_BYTES && image_bytes_received <= req->content_length)
+    {
+        const auto at = download.size();
+        download.resize(at + p->tot_len);
+        pbuf_copy_partial(p, download.data() + at, p->tot_len, 0);
+    }
+    else
+    {
+        download.clear();
+    }
 
-    printf("Received %d, copied %d, total %u bytes\n", p->tot_len, bytes_copied, (unsigned)image_bytes_received);
+    printf("Received %d, total %u bytes\n", p->tot_len, (unsigned)image_bytes_received);
 
     altcp_recved(conn, p->tot_len);
     pbuf_free(p);
@@ -112,14 +135,20 @@ static void on_http_req_completed(void *arg, httpc_result_t httpc_result, u32_t 
     req->result = httpc_result;
 }
 
+PackedImage fetched_image()
+{
+    return packed_image(download);
+}
+
 FetchImageResult fetch_image(int image, std::string &etag, bool redraw)
 {
     auto context = cyw43_arch_async_context();
 
     // Yeah, yeah, the etag should be a If-None-Match header, but the
-    // http_client library doesn't support custom headers.
+    // http_client library doesn't support custom headers. `packed=1` asks
+    // for the image packed as pixel runs.
     const std::string path = build_request_path("/images/" + std::to_string(image), current_device_status(), etag) +
-                             (redraw ? "&redraw=1" : "");
+                             "&packed=1" + (redraw ? "&redraw=1" : "");
 
     // httpc holds on to these until it calls on_http_req_completed, which can
     // be after the wait below gives up, so they outlive this call, and a new
@@ -138,7 +167,7 @@ FetchImageResult fetch_image(int image, std::string &etag, bool redraw)
     settings.result_fn = on_http_req_completed;
     settings.altcp_allocator = server_tls_allocator();
 
-    image_buffer_offset = 0;
+    download.clear();
     image_bytes_received = 0;
 
     cyw43_arch_lwip_begin();
@@ -182,10 +211,17 @@ FetchImageResult fetch_image(int image, std::string &etag, bool redraw)
 
     if (req.status_code == 200)
     {
-        if (image_bytes_received != image_buffer.size())
+        if (download.size() != image_bytes_received)
         {
-            printf("Image is the wrong size: %u bytes received, %u expected\n", (unsigned)image_bytes_received,
-                   (unsigned)image_buffer.size());
+            printf("Image rejected: %u bytes received, without a Content-Length of at most %u\n",
+                   (unsigned)image_bytes_received, (unsigned)MAX_PACKED_IMAGE_BYTES);
+            return FetchImageResult::ERROR;
+        }
+        // Checked before any panel sees it
+        if (!is_packed_image(packed_image(download)))
+        {
+            printf("Image isn't a screen: %u bytes received don't unpack to %u\n", (unsigned)image_bytes_received,
+                   (unsigned)IMAGE_BYTES);
             return FetchImageResult::ERROR;
         }
 

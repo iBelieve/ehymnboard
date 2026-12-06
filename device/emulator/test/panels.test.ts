@@ -18,8 +18,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { RAM_BYTES, REFRESH_MS } from "../src/epaper.ts";
-import { testImage } from "../src/emulator.ts";
+import { REFRESH_MS } from "../src/epaper.ts";
+import { imageBody, testImage } from "../src/emulator.ts";
 import { assertNoPanelFaults, boot, count, waitForFirstImages } from "./helpers.ts";
 
 // What Waveshare's own driver sends for one full update: init() then
@@ -133,7 +133,7 @@ test("a panel whose BUSY sticks high during an update is given up on after 30 s 
       panel.stuckBusy = false;
     }
   };
-  const image = new Uint8Array(RAM_BYTES).fill(0x3c);
+  const image = testImage(2, 15);
   emu.server.setImageBody(2, "stuck-mid-update", image);
   emu.waitFor("screen 2 drawn", () => emu.displays.length > before, 90_000);
   const display = emu.displays.at(-1);
@@ -156,7 +156,7 @@ test("a panel stuck busy in its update counts as one that didn't draw, beside th
   const before = emu.displays.length;
   emu.board.panels[1].stuckInUpdate = true;
   const images = [1, 2, 3].map((screen) => {
-    const image = new Uint8Array(RAM_BYTES).fill(0x10 * screen);
+    const image = testImage(screen, 10);
     emu.server.setImageBody(screen, `stuck-${screen}`, image);
     return image;
   });
@@ -203,7 +203,7 @@ test("a panel that misses an update is drawn again at once, with a full update",
   const at = waitForFirstImages(emu);
   const before = emu.displays.length;
   emu.board.panels[1].missUpdates = 1;
-  const image = new Uint8Array(RAM_BYTES).fill(0x0f);
+  const image = testImage(2, 11);
   emu.server.setImageBody(2, "missed-once", image);
   emu.waitFor("screen 2 drawn", () => emu.displays.length > before, 60_000);
   const display = emu.displays.at(-1);
@@ -222,7 +222,7 @@ test("a panel that doesn't respond is reported as never drawn, and tried again o
   panel.unresponsive = true;
   const before = emu.displays.length;
   const changed = emu.serial.length;
-  emu.server.setImageBody(2, "unplugged", new Uint8Array(RAM_BYTES).fill(0x33));
+  emu.server.setImageBody(2, "unplugged", testImage(2, 12));
   emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, changed);
   emu.waitFor("the shown message", () => lastShown(emu)?.split(" ")[2] === "-", 10_000);
   // Not tried again on a timer (a panel whose BUSY can't be read would flash
@@ -235,7 +235,7 @@ test("a panel that doesn't respond is reported as never drawn, and tried again o
 
   // Nor when another screen's lines change, the socket reconnects, or the
   // board reboots: the panels sit still (CLAUDE.md)
-  const screen1 = new Uint8Array(RAM_BYTES).fill(0x55);
+  const screen1 = testImage(1, 13);
   emu.server.setImageBody(1, "next-change", screen1);
   emu.waitFor("screen 1 drawn", () => emu.displays.length === before + 1, 60_000);
   emu.waitFor(
@@ -262,7 +262,7 @@ test("a panel that doesn't respond is reported as never drawn, and tried again o
   assert.equal(lastShown(emu)?.split(" ")[2], "-");
 
   // Its own lines changing tries it again, fully
-  const image = new Uint8Array(RAM_BYTES).fill(0x66);
+  const image = testImage(2, 14);
   emu.server.setImageBody(2, "replugged", image);
   emu.waitFor("screen 2 drawn", () => emu.displays.length === before + 2, 60_000);
   const last = emu.displays.at(-1);
@@ -287,12 +287,12 @@ test("a panel given up on isn't tried again when the image it got was newer than
   emu.server.override = (req) => {
     if (req.path === "/images/2") {
       emu.server.override = null;
-      emu.server.images.set(2, { etag: "newer", body: new Uint8Array(RAM_BYTES).fill(0x44) });
+      emu.server.images.set(2, { etag: "newer", body: testImage(2, 16) });
     }
     return undefined;
   };
   const changed = emu.serial.length;
-  emu.server.setImageBody(2, "older", new Uint8Array(RAM_BYTES).fill(0x33));
+  emu.server.setImageBody(2, "older", testImage(2, 17));
   emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, changed);
   emu.run(30_000);
   emu.server.pushState();
@@ -308,7 +308,7 @@ test("a panel given up on whose redraw keeps failing to download is given up on,
   waitForFirstImages(emu);
   emu.board.panels[1].unresponsive = true;
   const changed = emu.serial.length;
-  emu.server.setImageBody(2, "unplugged", new Uint8Array(RAM_BYTES).fill(0x33));
+  emu.server.setImageBody(2, "unplugged", testImage(2, 12));
   emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, changed);
   // It wants no new image, so its redraw failing is no reason to reboot
   emu.server.override = (req) => (req.path === "/images/2" ? { status: 500 } : undefined);
@@ -336,11 +336,9 @@ test("a panel that fails to draw an image without a usable ETag hasn't given up 
   const shown = emu.server.images.get(2);
   assert.ok(shown);
   emu.server.override = (req) =>
-    req.path === "/images/2"
-      ? { status: 200, body: new Uint8Array(RAM_BYTES).fill(0x33) }
-      : undefined;
+    req.path === "/images/2" ? { status: 200, body: imageBody(req, testImage(2, 18)) } : undefined;
   const changed = emu.serial.length;
-  emu.server.setImageBody(2, "no-etag", new Uint8Array(RAM_BYTES).fill(0x33));
+  emu.server.setImageBody(2, "no-etag", testImage(2, 18));
   emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, changed);
   emu.server.override = null;
   panel.unresponsive = false;

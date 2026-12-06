@@ -23,6 +23,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PARTIAL_REFRESH_MS, RAM_BYTES, ROW_BYTES } from "../src/epaper.ts";
+import { packPixelRuns } from "../../../web/src/shared/pixel-runs.ts";
 import type { Emulator } from "../src/emulator.ts";
 import { OtaBuild } from "../src/ota-image.ts";
 import {
@@ -49,13 +50,15 @@ function hymn(n: number) {
 }
 
 /**
- * A busy screen: 80 rows of 38 short black strokes, about 6 KB packed, so
- * three of them nearly fill the board's budget.
+ * A busy screen: `lines` rows, `step` apart, of 38 short black strokes. 135
+ * rows (the default) take about 10 KB packed, so three of them nearly fill
+ * the board's budget; 410 rows a row apart take nearly the most an image may
+ * take packed.
  */
-function busy(n: number) {
+function busy(n: number, lines = 135, step = 3) {
   const image = new Uint8Array(RAM_BYTES).fill(0xff);
-  for (let line = 0; line < 80; line++) {
-    const row = 100 + line * 6;
+  for (let line = 0; line < lines; line++) {
+    const row = 20 + line * step;
     for (let stroke = 0; stroke < 38; stroke++) {
       image[row * ROW_BYTES + 2 + stroke * 2 + ((n + line) % 2)] = 0x00;
     }
@@ -115,8 +118,7 @@ function changeAll(emu: Emulator) {
 function bootPartial() {
   const emu = boot();
   emu.server.partialRefresh = true;
-  // Images like the server's, which pack small (the emulator's own test
-  // images are patterns that don't fit the budget)
+  // Images like the server's: large digits on white (see hymn)
   for (const screen of [1, 2, 3]) {
     emu.server.images.set(screen, { etag: `h0-${screen}`, body: hymn(0) });
   }
@@ -372,9 +374,14 @@ test("keeps enough heap for TLS with busy screens near the budget", () => {
     ...emu.serial.matchAll(/kept for partial refresh \(\d+ bytes packed, (\d+) in all\)/g),
   ];
   const most = Math.max(...kept.map(([, all]) => Number(all)));
-  assert.ok(most > 17 * 1024, `the images came near the budget (${most} bytes)`);
+  assert.ok(most > 30 * 1024, `the images came near the budget (${most} bytes)`);
   // A busy update after all three are kept is still partial
   assert.equal(change(emu, 2, busy), PARTIAL);
+  // And so is one nearly as big as an image may be, downloaded beside them
+  // (it then doesn't fit the budget, which the host tests check)
+  const huge = (n: number) => busy(n, 410, 1);
+  assert.ok(packPixelRuns(huge(0)).length > 30 * 1024);
+  assert.equal(change(emu, 3, huge), PARTIAL);
   assertHeapHeadroom(emu);
   assertNoPanelFaults(emu);
 });

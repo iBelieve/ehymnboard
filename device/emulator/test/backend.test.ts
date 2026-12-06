@@ -22,6 +22,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
 import { test } from "node:test";
+import { packPixelRuns } from "../../../web/src/shared/pixel-runs.ts";
 import { type Emulator, IMAGE_BYTES, testImage } from "../src/emulator.ts";
 import { tunnelTo } from "../src/backend.ts";
 import { MockSocket } from "../src/mock-ws.ts";
@@ -133,7 +134,7 @@ test("forwards requests to a real server and shows what it sends back", async ()
       return;
     }
     // A slow server: the board's clock stops while it waits.
-    const body = testImage(Number(screen), 7);
+    const body = packPixelRuns(testImage(Number(screen), 7));
     setTimeout(
       () => res.writeHead(200, { Etag: etag, "Content-Length": body.length }).end(body),
       50,
@@ -175,17 +176,20 @@ test("forwards requests to a real server and shows what it sends back", async ()
 test("passes the server's framing through: lwIP's client doesn't decode chunked bodies", async () => {
   // Without a Content-Length, node:http sends the image chunked. The board
   // gets the chunk sizes in its image, so a server must not stream images.
+  const packed = packPixelRuns(testImage(1, 1));
   const { server, url } = await serve((req, res) => {
     if (!req.url?.startsWith("/images/")) {
       res.writeHead(204).end();
       return;
     }
-    res.writeHead(200, { Etag: "chunked" }).end(testImage(1, 1));
+    res.writeHead(200, { Etag: "chunked" }).end(packed);
   });
   acceptSockets(server, () => "state 1 chunked chunked chunked -");
   try {
     const emu = boot({ backend: url });
-    await emu.untilSerial(`Image is the wrong size: ${IMAGE_BYTES + 14} bytes received`, 30_000);
+    // One chunk: its size in hex and CRLF, then CRLF, "0" and two CRLFs
+    const chunked = packed.length.toString(16).length + 2 + packed.length + 7;
+    await emu.untilSerial(`Image rejected: ${chunked} bytes received`, 30_000);
     assert.equal(emu.displays.length, 0);
   } finally {
     shutDown(server);
@@ -193,7 +197,8 @@ test("passes the server's framing through: lwIP's client doesn't decode chunked 
 });
 
 test("frames answers by Content-Length and status when the server keeps the connection open", async () => {
-  const body = testImage(1, 3);
+  const image = testImage(1, 3);
+  const body = packPixelRuns(image);
   const sockets = new Set<net.Socket>();
   const server = net.createServer((socket) => {
     sockets.add(socket);
@@ -226,7 +231,7 @@ test("frames answers by Content-Length and status when the server keeps the conn
       60_000,
       await emu.untilSerial("WS: live", 30_000),
     );
-    assert.deepEqual(emu.displays[0].frame, body);
+    assert.deepEqual(emu.displays[0].frame, image);
     await assertPushedStateGets304(emu, boardSockets, "kept-open kept-open");
   } finally {
     for (const socket of sockets) {

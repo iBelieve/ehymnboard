@@ -18,7 +18,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Emulator } from "../src/emulator.ts";
+import { packPixelRuns } from "../../../web/src/shared/pixel-runs.ts";
+import { type Emulator, testImage } from "../src/emulator.ts";
 import type { HttpResponse } from "../src/virtual-net.ts";
 import { boot, count } from "./helpers.ts";
 
@@ -27,16 +28,22 @@ function failScreen(emu: Emulator, screen: number, response: HttpResponse) {
   emu.server.override = (req) => (req.path === `/images/${screen}` ? response : undefined);
 }
 
+const packed = packPixelRuns(testImage(1, 9));
 const badResponses: [name: string, response: HttpResponse, message: RegExp][] = [
   [
     "a connection that closes mid-image",
-    { status: 200, headers: { Etag: "bad" }, body: new Uint8Array(81600), truncateAt: 40_000 },
+    { status: 200, headers: { Etag: "bad" }, body: packed, truncateAt: packed.length / 2 },
     /Fetch image HTTP request failed with error: 9/, // HTTPC_RESULT_ERR_CONTENT_LEN
   ],
   [
     "an image of the wrong size",
-    { status: 200, headers: { Etag: "bad" }, body: new Uint8Array(40_000) },
-    /Image is the wrong size: 40000 bytes received, 81600 expected/,
+    { status: 200, headers: { Etag: "bad" }, body: packPixelRuns(new Uint8Array(40_000)) },
+    /Image isn't a screen: 4 bytes received don't unpack to 81600/,
+  ],
+  [
+    "an image that isn't packed",
+    { status: 200, headers: { Etag: "bad" }, body: testImage(1, 9) },
+    /Image rejected: 81600 bytes received, without a Content-Length of at most 32768/,
   ],
 ];
 for (const [name, response, message] of badResponses) {

@@ -1,6 +1,16 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import type { BoardLabel, BoardState, DeviceStatusParams, Viewer } from "../shared/api";
-import { EMPTY_LINES, isLines, SCREEN_COUNT, trimLines } from "../shared/screen";
+import { getFont } from "../shared/font";
+import { BOARD_MAX_PACKED_BYTES, packPixelRuns } from "../shared/pixel-runs";
+import { renderScreen } from "../shared/render";
+import {
+  EMPTY_LINES,
+  isLines,
+  linesForScreen,
+  SCREEN_COUNT,
+  trimLines,
+  type Lines,
+} from "../shared/screen";
 import {
   BOARD_ID_PATTERN,
   healthcheckUrlError,
@@ -172,7 +182,11 @@ app.get("/images/:id{[0-9]+}", async (c) => {
     );
   }
 
-  return c.body(result.buffer, 200, { "Content-Type": "application/octet-stream" });
+  // Newer boards ask for the image packed as pixel runs, the form they keep
+  // it in; older ones get the raw buffer as ever
+  const body =
+    c.req.query("packed") === "1" ? packPixelRuns(new Uint8Array(result.buffer)) : result.buffer;
+  return c.body(body, 200, { "Content-Type": "application/octet-stream" });
 });
 
 app.get("/device_booted", async (c) => {
@@ -387,6 +401,21 @@ async function getState(env: Env): Promise<BoardState> {
   };
 }
 
+/**
+ * The first screen (from 1) whose image packs to more than a board takes, if
+ * any: it could never reach the boards.
+ */
+function screenTooBigToSend(lines: Lines): number | undefined {
+  const font = getFont();
+  for (let screen = 1; screen <= SCREEN_COUNT; screen++) {
+    const image = renderScreen(font, ...linesForScreen(lines, screen));
+    if (packPixelRuns(image).length > BOARD_MAX_PACKED_BYTES) {
+      return screen;
+    }
+  }
+  return undefined;
+}
+
 app.get("/api/state", requireViewer, async (c) => c.json(await getState(c.env)));
 
 app.put("/api/lines", requireViewer, async (c) => {
@@ -399,7 +428,15 @@ app.put("/api/lines", requireViewer, async (c) => {
   if (lines.some((line) => line.length > MAX_LINE_LENGTH)) {
     return c.text(`Each line is at most ${MAX_LINE_LENGTH} characters\n`, 400);
   }
-  await board(c.env).setLines(trimLines(lines));
+  const trimmed = trimLines(lines);
+  const tooBig = screenTooBigToSend(trimmed);
+  if (tooBig) {
+    return c.text(
+      `Screen ${tooBig}'s lines are too intricate for the boards to download; simplify them\n`,
+      400,
+    );
+  }
+  await board(c.env).setLines(trimmed);
   return c.json(await getState(c.env));
 });
 

@@ -15,6 +15,7 @@ export default defineConfig({
             "test/firmware.test.ts",
             "test/flags.test.ts",
             "test/boardConsole.test.ts",
+            "test/pixel-runs.test.ts",
           ],
           environment: "node",
         },

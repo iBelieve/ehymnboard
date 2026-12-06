@@ -167,7 +167,8 @@ must sit still, so keep it that way.
 The board keeps a WebSocket open to the server (`wss://hymnboard.sonrise.io/ws`,
 over TLS on port 443 like everything else it fetches; see "TLS" below) and the
 server pushes it what to show; it doesn't poll. Images still come from `GET /images/N`, only
-when one changes. The client is our own, on lwIP's raw TCP API
+when one changes, and with `packed=1`, which has the server send them packed
+as runs of pixels (see below) rather than as 81,600 raw bytes. The client is our own, on lwIP's raw TCP API
 (`src/ws_client.cpp`), over host-tested framing and handshake code
 (`ws_frame`, `ws_handshake`) that passes the Autobahn test suite (see
 [emulator/autobahn/README.md](emulator/autobahn/README.md)).
@@ -196,9 +197,19 @@ and the register writes are Waveshare's own, from their 13.3" (K) driver.
 The controller compares the new image (BW RAM) with the old one (RED RAM),
 but the board cuts the panel's power after every update, which loses both,
 so the board keeps what each panel shows, packed as runs of pixels
-(`src/shown_images.cpp`): a screen of hymn numbers packs to a few KB, and
-all three get at most 20 KB of RAM, which leaves TLS the spare heap it needs. An image that doesn't fit is let go and
-that panel's next update is a full one. So is the first update after a boot
+(`src/shown_images.cpp`). That's the form the server sends images in
+(`packed=1`, `web/src/shared/pixel-runs.ts`), so the board checks that each
+download unpacks to exactly a screen before any panel sees it, unpacks it
+straight into the panel's RAM, and keeps a copy as it came: it never holds an
+81,600-byte image. A screen of hymn numbers packs to a few KB and the busiest
+text found to under 28 KB; the admin refuses lines whose screen would pack
+to more than 32 KB (only contrived ones, like stacks of accents), the most
+the board takes for a download. It keeps up to 32 KB of images in all, each
+in a buffer allocated once at boot (a block that big allocated later could
+find the heap too fragmented, and running out of memory panics). Together
+they take 64 KB, where the 81,600-byte image buffer and up to 20 KB of packed
+images they replaced took up to 100 KB. An image that doesn't fit is let go
+and that panel's next update is a full one. So is the first update after a boot
 or after the server turns the option on, every fifth update (to clear any
 ghosting), and the nightly `redraw`, which also starts that count again. Each
 panel keeps its own count, but full and partial updates aren't mixed in one
@@ -212,8 +223,7 @@ firmware ignores the option.
 
 When the lines change on more than one screen, the panels change together,
 once every new image is downloaded, rather than one after another between
-the downloads. The board has no room for three 81,600-byte images, so each
-panel's controller holds its own: after each download the board powers that
+the downloads. Each panel's controller holds its own image meanwhile: after each download the board powers that
 panel on and writes the image to its RAM (and the old one, for a partial
 update) without starting the update. Once the downloads are done it starts
 every loaded panel's update, one straight after another, waits for all their
@@ -324,8 +334,8 @@ settings; it checks only the live server, so check a new one the same way
 before moving to it. To add a root, append it with a `# Name:` line and
 release firmware before the server switches.
 
-A full handshake beside the open socket peaks at about 45 KB of the 88 KB
-heap (the board logs `TLS: heap …` after each round of downloads). lwIP's
+A full handshake beside the open socket peaks at about 45 KB of the 105 KB
+of heap left beside the 64 KB of image buffers (the board logs `TLS: heap …` after each round of downloads). lwIP's
 TCP window holds a whole 16 KB TLS record, which mbedTLS needs before it can
 decrypt any of it.
 
