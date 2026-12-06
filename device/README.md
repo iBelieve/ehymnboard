@@ -208,6 +208,24 @@ update stay as they are. A change that arrives while the board is drawing
 another waits for it to finish, so its own panels go together too. Older
 firmware ignores the option.
 
+The board checks that a panel really drew: the controller raises BUSY a
+moment after the update's command, and a panel that isn't connected never
+does, so the board waits up to 100 ms for BUSY to go high before waiting for it to
+go low. After BUSY goes low it waits 20 ms more before the next command or cutting
+the panel's power, as Waveshare's drivers do. A panel that didn't draw (BUSY never went high, or went low far too
+soon) gets a second try at once, after 100 ms without power, with a full
+update (the one time a round can mix full and partial updates). If that fails too, what the panel shows is unknown (it may show
+neither image): the board reports that screen as never drawn (`-` in `shown`),
+so its next update is a full one, and doesn't try again until the server
+sends a state message (the lines change, a firmware upload, or the socket
+reconnects, as after any reboot, since the saved state says the screen was
+never drawn) or a redraw. Trying again on a timer could make a panel whose BUSY can't be read
+flash, cut short, over and over during a service. A panel whose BUSY stays
+high (a stuck controller: more than 1 s after a reset, or 30 s into an
+update) counts as one that didn't draw too. The board used to reboot for it,
+which left it rebooting every round: redrawing the screens before the stuck
+one each time, and never reaching the screens after it.
+
 The upgrade request carries the same query string as every other request
 (`device_id`, `saved_state_writes`, `watchdog_caused_reboot`,
 `firmware_version`) plus `proto=1`. The server only takes known board IDs

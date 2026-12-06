@@ -18,8 +18,9 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { REFRESH_MS } from "../src/epaper.ts";
-import { assertNoPanelFaults, boot } from "./helpers.ts";
+import { RAM_BYTES, REFRESH_MS } from "../src/epaper.ts";
+import { testImage } from "../src/emulator.ts";
+import { assertNoPanelFaults, boot, count, waitForFirstImages } from "./helpers.ts";
 
 // What Waveshare's own driver sends for one full update: init() then
 // display() in RaspberryPi_JetsonNano/python/lib/waveshare_epd/epd13in3k.py
@@ -66,14 +67,149 @@ test("each screen gets exactly the full update sequence Waveshare documents", ()
   );
 });
 
-test("a panel stuck busy makes the firmware give up after 30 s and reboot", () => {
+/** The last `shown` message the board sent. */
+function lastShown(emu: ReturnType<typeof boot>) {
+  return emu.server.sockets
+    .at(-1)
+    ?.received.filter((m) => m.startsWith("shown "))
+    .at(-1);
+}
+
+test("a panel stuck busy counts as one that didn't draw, without a reboot, and the other screens still update", () => {
   const emu = boot();
+  const at = waitForFirstImages(emu);
+  const before = emu.displays.length;
   emu.board.panels[1].stuckBusy = true;
-  const at = emu.waitForSerial("Timeout waiting for busy pin to go low", 90_000);
-  const before = emu.displays.map((d) => d.screen);
-  assert.deepEqual(before, [1], "screen 1 refreshed before screen 2 hung");
-  // The serial output can arrive before the firmware gets to the power pin.
-  emu.waitFor("the stuck panel to be switched off", () => !emu.board.panels[1].powered, 1_000);
-  emu.waitFor("a watchdog reset", () => emu.reboots >= 1, 60_000);
-  emu.waitForSerial("Rebooted due to watchdog timeout!", 15_000, at);
+  // All three change: the board used to reboot on screen 2 every round,
+  // redrawing screen 1 each time and never reaching screen 3
+  for (const screen of [1, 2, 3]) {
+    emu.server.images.set(screen, { etag: `stuck-${screen}`, body: testImage(screen, 2) });
+  }
+  emu.server.pushState();
+  emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, at);
+  emu.waitFor("the shown message", () => lastShown(emu) === "shown stuck-1 - stuck-3", 30_000);
+  emu.run(120_000);
+  assert.deepEqual(
+    emu.displays.slice(before).map((d) => d.screen),
+    [1, 3],
+  );
+  assert.equal(count(emu, "BUSY stayed high for 1000 ms: the panel is stuck"), 2);
+  assert.equal(emu.reboots, 0);
+
+  // The next state message tries it again; still stuck, it has nothing new to save
+  const again = emu.serial.length;
+  emu.server.pushState();
+  emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, again);
+  emu.run(10_000);
+  assert.equal(count(emu, "BUSY stayed high for 1000 ms: the panel is stuck"), 4);
+  assert.ok(!emu.serial.slice(again).includes("State saved to flash"), "no flash write");
+  assert.equal(lastShown(emu), "shown stuck-1 - stuck-3");
+  assertNoPanelFaults(emu);
+});
+
+test("a panel whose BUSY sticks high during an update is given up on after 30 s and drawn again", () => {
+  const emu = boot();
+  const at = waitForFirstImages(emu);
+  const before = emu.displays.length;
+  // BUSY sticks high once the next full update starts, until the power goes
+  const panel = emu.board.panels[1];
+  const activate = panel.activate.bind(panel);
+  const setPower = panel.setPower.bind(panel);
+  let stick = true;
+  panel.activate = () => {
+    if (stick && panel.regs.updateControl === 0xf7) {
+      stick = false;
+      panel.stuckBusy = true;
+    }
+    activate();
+  };
+  panel.setPower = (on) => {
+    setPower(on);
+    if (!on) {
+      panel.stuckBusy = false;
+    }
+  };
+  const image = new Uint8Array(RAM_BYTES).fill(0x3c);
+  emu.server.setImageBody(2, "stuck-mid-update", image);
+  emu.waitFor("screen 2 drawn", () => emu.displays.length > before, 90_000);
+  const display = emu.displays.at(-1);
+  assert.equal(display?.screen, 2);
+  assert.deepEqual(display.frame, image);
+  emu.waitForSerial("BUSY stayed high for 30000 ms: the panel is stuck", 1_000, at);
+  emu.waitForSerial("Screen 2 didn't draw its image, trying again with a full update", 1_000, at);
+  emu.waitFor(
+    "the shown message",
+    () => lastShown(emu)?.includes("stuck-mid-update") ?? false,
+    10_000,
+  );
+  assert.equal(emu.reboots, 0);
+  assertNoPanelFaults(emu);
+});
+
+test("BUSY rising a moment after an update starts isn't taken for the end of it", () => {
+  // Ten times the usual: later than the 1 ms GxEPD2 allows, and BUSY read
+  // straight after a command is low for a good while
+  const emu = boot();
+  for (const panel of emu.board.panels) {
+    panel.busyRiseMs = 5;
+  }
+  waitForFirstImages(emu);
+  assert.deepEqual(
+    emu.displays.map((d) => d.screen),
+    [1, 2, 3],
+  );
+  assert.equal(count(emu, "didn't draw its image"), 0);
+  assertNoPanelFaults(emu);
+});
+
+test("a panel that misses an update is drawn again at once, with a full update", () => {
+  const emu = boot();
+  const at = waitForFirstImages(emu);
+  const before = emu.displays.length;
+  emu.board.panels[1].missUpdates = 1;
+  const image = new Uint8Array(RAM_BYTES).fill(0x0f);
+  emu.server.setImageBody(2, "missed-once", image);
+  emu.waitFor("screen 2 drawn", () => emu.displays.length > before, 60_000);
+  const display = emu.displays.at(-1);
+  assert.equal(display?.screen, 2);
+  assert.deepEqual(display.frame, image);
+  assert.equal(display.updateControl, 0xf7);
+  emu.waitForSerial("BUSY never went high: the panel didn't start the update", 1_000, at);
+  emu.waitFor("the shown message", () => lastShown(emu)?.includes("missed-once") ?? false, 10_000);
+  assertNoPanelFaults(emu);
+});
+
+test("a panel that doesn't respond is reported as never drawn, and tried again only with the next state", () => {
+  const emu = boot();
+  waitForFirstImages(emu);
+  const panel = emu.board.panels[1];
+  panel.unresponsive = true;
+  const before = emu.displays.length;
+  const image = new Uint8Array(RAM_BYTES).fill(0x33);
+  const changed = emu.serial.length;
+  emu.server.setImageBody(2, "unplugged", image);
+  emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, changed);
+  emu.waitFor("the shown message", () => lastShown(emu)?.split(" ")[2] === "-", 10_000);
+  // Not tried again on a timer (a panel whose BUSY can't be read would flash
+  // each time), nor a reason to reboot
+  panel.unresponsive = false;
+  emu.run(60_000);
+  assert.equal(count(emu, "Screen 2 didn't draw its image again"), 1);
+  assert.equal(emu.displays.length, before);
+  assert.equal(emu.reboots, 0);
+
+  // The next state message (here, screen 1 changing) tries it again, fully
+  const screen1 = new Uint8Array(RAM_BYTES).fill(0x55);
+  emu.server.setImageBody(1, "next-change", screen1);
+  emu.waitFor("both screens drawn", () => emu.displays.length === before + 2, 60_000);
+  const [first, second] = emu.displays.slice(before);
+  assert.deepEqual([first?.screen, second?.screen], [1, 2]);
+  assert.deepEqual(second?.frame, image);
+  assert.equal(second?.updateControl, 0xf7);
+  emu.waitFor(
+    "the shown message",
+    () => lastShown(emu)?.startsWith("shown next-change unplugged ") ?? false,
+    10_000,
+  );
+  assertNoPanelFaults(emu);
 });

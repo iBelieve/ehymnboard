@@ -151,6 +151,18 @@ test("updates partially once it knows what a panel shows, fully every 5th time a
   assertNoPanelFaults(emu);
 });
 
+test("a partial update the panel missed is drawn again with a full one, and the next starts from the right image", () => {
+  const { emu, at } = bootPartial();
+  assert.equal(change(emu, 2), PARTIAL);
+  emu.board.panels[1].missUpdates = 1;
+  // change() checks the panel shows the new image
+  assert.equal(change(emu, 2), FULL);
+  emu.waitForSerial("Screen 2 didn't draw its image, trying again with a full update", 1_000, at);
+  // A wrong old image would leave the wrong pixels on the panel
+  assert.equal(change(emu, 2), PARTIAL);
+  assertNoPanelFaults(emu);
+});
+
 test("doesn't mix full and partial updates in a round, though each panel has its own count", () => {
   const { emu } = bootPartial();
   // Screen 1's next update is its fifth, and screen 2 has its own count
