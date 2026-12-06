@@ -37,13 +37,51 @@ static constexpr uint8_t PARTIAL_GATE_VOLTAGE = 0x17;
 static constexpr std::array<uint8_t, 3> PARTIAL_SOURCE_VOLTAGES = {0x41, 0xA8, 0x32};
 static constexpr uint8_t PARTIAL_VCOM = 0x18;
 
-void Waveshare13K::init()
+// The controller raises BUSY a moment after a command that keeps it busy, so
+// BUSY read straight after one can still be low: it's read only after these.
+// Waveshare's epd13in3k Arduino driver waits 20 ms after the reset pulse;
+// the SSD1677 takes 10 ms over a software reset (GxEPD2, for the same glass,
+// waits that long instead of reading BUSY)
+static constexpr uint32_t RESET_SETTLE_MS = 20;
+static constexpr uint32_t SWRESET_MS = 10;
+// And after BUSY goes low, all three of Waveshare's drivers wait 20 ms more
+static constexpr uint32_t IDLE_SETTLE_MS = 20;
+// A display update keeps BUSY high for seconds (a full one) or about half a
+// second (a partial one). If it isn't high within this long of the master
+// activation, the panel didn't start the update: it missed a command, or
+// isn't connected (then BUSY just reads low)
+static constexpr uint32_t BUSY_RISE_TIMEOUT_MS = 100;
+// Far shorter than either update takes (about 4 s and 0.6 s at room
+// temperature): BUSY going low sooner means the panel didn't draw
+static constexpr uint32_t FULL_UPDATE_MIN_MS = 500;
+static constexpr uint32_t PARTIAL_UPDATE_MIN_MS = 100;
+// How long BUSY may stay high before the panel counts as stuck: a reset or
+// the partial waveform's power-on takes milliseconds, a full update about 4 s
+// (longer in the cold). A stuck panel counts as one that didn't draw
+// (NO_RESPONSE); the board doesn't reboot for it. Two goes at a draw stay
+// well inside the long watchdog, which is fed before each.
+static constexpr uint32_t RESET_TIMEOUT_MS = 1000;
+static constexpr uint32_t UPDATE_TIMEOUT_MS = 30000;
+// Display update control (0x22) for a full update, and for a partial one with
+// the waveform loadPartialWaveform loads: clock and analog on, display mode 2,
+// then analog and clock off (Waveshare's 0xCF)
+static constexpr uint8_t FULL_UPDATE = 0xF7;
+static constexpr uint8_t PARTIAL_UPDATE = 0xCF;
+
+static uint32_t now_ms()
+{
+    return to_ms_since_boot(get_absolute_time());
+}
+
+bool Waveshare13K::init()
 {
     printf("[%d] -> Initializing display...\n", id);
     power.set(HIGH);
 
-    hardwareReset();
-    softwareReset();
+    if (!hardwareReset() || !softwareReset())
+    {
+        return false;
+    }
 
     // Undocumented command
     sendCommand(0x0C);
@@ -86,6 +124,7 @@ void Waveshare13K::init()
     sendData(0x80);
 
     setRamCounters();
+    return true;
 }
 
 void Waveshare13K::setRamCounters()
@@ -109,27 +148,28 @@ void Waveshare13K::shutdown()
     power.set(LOW);
 }
 
-void Waveshare13K::turnOnDisplay()
+// Runs a display update and waits for it to finish
+PanelUpdate Waveshare13K::turnOnDisplay(uint8_t update_control, uint32_t min_busy_ms)
 {
-    printf("[%d] -> Turning on display...\n", id);
+    printf("[%d] -> Turning on display%s...\n", id, update_control == PARTIAL_UPDATE ? " (partial)" : "");
     // Display Update Control
     sendCommand(0x22);
-    sendData(0xF7);
+    sendData(update_control);
     // Activate Display Update Sequence
     sendCommand(0x20);
-    waitUntilIdle();
+    return waitForUpdate(min_busy_ms);
 }
 
-void Waveshare13K::display(const std::array<uint8_t, 81600> &buffer)
+PanelUpdate Waveshare13K::display(const std::array<uint8_t, 81600> &buffer)
 {
     printf("[%d] -> Displaying image...\n", id);
     sendCommand(0x24);
     sendData(buffer.data(), buffer.size());
-    turnOnDisplay();
+    return turnOnDisplay(FULL_UPDATE, FULL_UPDATE_MIN_MS);
 }
 
 // As Waveshare's EPD_13IN3K_Init_Part does after a full init
-void Waveshare13K::loadPartialWaveform()
+bool Waveshare13K::loadPartialWaveform()
 {
     // Border waveform: leave the border as it is
     sendCommand(0x3C);
@@ -151,14 +191,19 @@ void Waveshare13K::loadPartialWaveform()
                                                                0x40, 0x00, 0x00, 0x00, 0x00};
     sendData(DISPLAY_OPTION.data(), DISPLAY_OPTION.size());
 
-    // Enable the clock and analog circuits
+    // Enable the clock and analog circuits. That keeps BUSY high for a moment
+    // (GxEPD2 allows 100 ms): wait for it to go high first, as BUSY read
+    // straight after the command can still be low. If it's too quick to
+    // catch, there's nothing left to wait for.
     sendCommand(0x22);
     sendData(0xC0);
     sendCommand(0x20);
-    waitUntilIdle();
+    waitForBusy();
+    return waitUntilIdle(RESET_TIMEOUT_MS);
 }
 
-bool Waveshare13K::displayPartial(const std::vector<uint8_t> &old_packed, const std::array<uint8_t, 81600> &buffer)
+PanelUpdate Waveshare13K::displayPartial(const std::vector<uint8_t> &old_packed,
+                                         const std::array<uint8_t, 81600> &buffer)
 {
     printf("[%d] -> Displaying image (partial)...\n", id);
     // The old image goes in the "red" RAM, which display mode 2 compares
@@ -167,24 +212,19 @@ bool Waveshare13K::displayPartial(const std::vector<uint8_t> &old_packed, const 
     if (!unpack_pixel_runs(old_packed, buffer.size(), [](const uint8_t *, std::size_t) {}))
     {
         printf("[%d] -> The panel's old image doesn't unpack\n", id);
-        return false;
+        return PanelUpdate::NO_OLD_IMAGE;
     }
-    loadPartialWaveform();
+    if (!loadPartialWaveform())
+    {
+        return PanelUpdate::NO_RESPONSE;
+    }
     sendCommand(0x26);
     unpack_pixel_runs(old_packed, buffer.size(),
                       [this](const uint8_t *chunk, std::size_t length) { sendData(chunk, length); });
     setRamCounters();
     sendCommand(0x24);
     sendData(buffer.data(), buffer.size());
-
-    printf("[%d] -> Turning on display (partial)...\n", id);
-    // Display update control: clock and analog on, display mode 2 with the
-    // waveform loaded above, then analog and clock off (Waveshare's 0xCF)
-    sendCommand(0x22);
-    sendData(0xCF);
-    sendCommand(0x20);
-    waitUntilIdle();
-    return true;
+    return turnOnDisplay(PARTIAL_UPDATE, PARTIAL_UPDATE_MIN_MS);
 }
 
 void Waveshare13K::sendCommand(uint8_t command)
@@ -211,38 +251,95 @@ void Waveshare13K::sendData(const uint8_t *data, size_t len)
     cs.set(HIGH);
 }
 
-void Waveshare13K::waitUntilIdle()
+// Waits for BUSY to go low, then a moment more, as all three of Waveshare's
+// epd13in3k drivers do (ReadBusy), before the next command or cutting the
+// panel's power. False if BUSY stayed high for `timeout_ms`.
+bool Waveshare13K::waitUntilIdle(uint32_t timeout_ms)
 {
-    printf("[%d] --> Waiting for display to go idle...\n", id);
-    int count = 0;
-
-    while (busy.isHigh())
+    if (!waitWhileBusy(timeout_ms))
     {
-        sleep_ms(30);
-        count++;
-
-        // Timeout and reboot after 30 seconds (1000 * 30ms)
-        if (count > 1000)
-        {
-            printf("Timeout waiting for busy pin to go low\n");
-            shutdown();
-            reset_pico();
-        }
+        return false;
     }
+    sleep_ms(IDLE_SETTLE_MS);
+    return true;
 }
 
-void Waveshare13K::hardwareReset()
+// Waits up to `timeout_ms` for BUSY to go low. False if it didn't: the
+// panel's controller is stuck
+bool Waveshare13K::waitWhileBusy(uint32_t timeout_ms)
+{
+    printf("[%d] --> Waiting for display to go idle...\n", id);
+    const auto start = now_ms();
+    while (busy.isHigh())
+    {
+        if (now_ms() - start >= timeout_ms)
+        {
+            printf("[%d] --> BUSY stayed high for %u ms: the panel is stuck\n", id, static_cast<unsigned>(timeout_ms));
+            return false;
+        }
+        sleep_ms(30);
+    }
+    return true;
+}
+
+// Waits up to BUSY_RISE_TIMEOUT_MS for BUSY to go high after a command that
+// keeps the panel busy. False if it didn't.
+bool Waveshare13K::waitForBusy()
+{
+    const auto commanded = now_ms();
+    while (!busy.isHigh())
+    {
+        if (now_ms() - commanded >= BUSY_RISE_TIMEOUT_MS)
+        {
+            return false;
+        }
+        sleep_ms(1);
+    }
+    return true;
+}
+
+// Waits for a display update the panel was just told to run: for BUSY to go
+// high, then low again. BUSY that never goes high, or goes low again far too
+// soon (`min_busy_ms`), means the panel didn't draw. Otherwise the board
+// would cut the panel's power at once, cutting the update short, and think
+// it had drawn.
+PanelUpdate Waveshare13K::waitForUpdate(uint32_t min_busy_ms)
+{
+    if (!waitForBusy())
+    {
+        printf("[%d] --> BUSY never went high: the panel didn't start the update\n", id);
+        return PanelUpdate::NO_RESPONSE;
+    }
+    const auto started = now_ms();
+    if (!waitWhileBusy(UPDATE_TIMEOUT_MS))
+    {
+        return PanelUpdate::NO_RESPONSE;
+    }
+    const auto took = now_ms() - started;
+    sleep_ms(IDLE_SETTLE_MS);
+    printf("[%d] --> The update took %u ms\n", id, static_cast<unsigned>(took));
+    if (took < min_busy_ms)
+    {
+        printf("[%d] --> Too quick to have drawn anything\n", id);
+        return PanelUpdate::NO_RESPONSE;
+    }
+    return PanelUpdate::DRAWN;
+}
+
+bool Waveshare13K::hardwareReset()
 {
     reset.set(HIGH);
     sleep_ms(20);
     reset.set(LOW);
     sleep_ms(2);
     reset.set(HIGH);
-    waitUntilIdle();
+    sleep_ms(RESET_SETTLE_MS);
+    return waitUntilIdle(RESET_TIMEOUT_MS);
 }
 
-void Waveshare13K::softwareReset()
+bool Waveshare13K::softwareReset()
 {
     sendCommand(0x12);
-    waitUntilIdle();
+    sleep_ms(SWRESET_MS);
+    return waitUntilIdle(RESET_TIMEOUT_MS);
 }
