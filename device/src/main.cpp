@@ -352,17 +352,22 @@ static void update_screen(Screens &screens, const Round &round, std::size_t i, R
         // An update cut short may have left the panel showing neither image,
         // so what it shows is unknown, as if never drawn: its next update is
         // a full one, whatever the server asks for. It isn't tried again
-        // until the server sends a state message (the lines change, or the
-        // socket reconnects) or a redraw, as a panel that doesn't respond
-        // (or whose BUSY can't be read) would otherwise be tried, and
-        // perhaps flash, again and again during a service (Michael's choice,
-        // 2026-11-29: once at once, then wait for the next change). Not a
-        // failing download either, which a reboot might fix.
+        // until the server sends a state message (the lines change, a
+        // firmware upload, or the socket reconnects, as after any reboot,
+        // since what's saved says it was never drawn) or a redraw, as a panel
+        // that doesn't respond (or whose BUSY can't be read) would otherwise
+        // be tried, and perhaps flash, again and again during a service
+        // (Michael's choice, 2026-11-29: once at once, then wait for the next
+        // change). Not a failing download either, which a reboot might fix.
         screens.images.forget(i);
-        screens.shown.at(i).clear();
+        // A panel that failed before has nothing new to save
+        if (!screens.shown.at(i).empty())
+        {
+            screens.shown.at(i).clear();
+            results.updated = true;
+        }
         screens.wanted.at(i).clear();
         screens.redraw.at(i) = false;
-        results.updated = true;
         results.answered = true;
         return;
     }

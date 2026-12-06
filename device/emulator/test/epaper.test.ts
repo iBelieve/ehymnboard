@@ -257,11 +257,13 @@ test("a missed master activation leaves BUSY low and draws nothing", () => {
 
 test("an unresponsive panel ignores everything, like one that isn't connected", () => {
   const p = panel();
+  // Only while it's off, as the hook asks
+  p.setPower(false);
   const pin: boolean[] = [];
   p.setBusy = (busy) => pin.push(busy);
   p.unresponsive = true;
-  p.setPower(false);
   p.setPower(true);
+  assert.equal(p.powered, false);
   p.setReset(false);
   p.setReset(true);
   send(p, 0x12);

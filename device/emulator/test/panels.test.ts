@@ -95,6 +95,54 @@ test("a panel stuck busy counts as one that didn't draw, without a reboot, and t
   );
   assert.equal(count(emu, "BUSY stayed high for 1000 ms: the panel is stuck"), 2);
   assert.equal(emu.reboots, 0);
+
+  // The next state message tries it again; still stuck, it has nothing new to save
+  const again = emu.serial.length;
+  emu.server.pushState();
+  emu.waitForSerial("Screen 2 didn't draw its image again", 60_000, again);
+  emu.run(10_000);
+  assert.equal(count(emu, "BUSY stayed high for 1000 ms: the panel is stuck"), 4);
+  assert.ok(!emu.serial.slice(again).includes("State saved to flash"), "no flash write");
+  assert.equal(lastShown(emu), "shown stuck-1 - stuck-3");
+  assertNoPanelFaults(emu);
+});
+
+test("a panel whose BUSY sticks high during an update is given up on after 30 s and drawn again", () => {
+  const emu = boot();
+  const at = waitForFirstImages(emu);
+  const before = emu.displays.length;
+  // BUSY sticks high once the next full update starts, until the power goes
+  const panel = emu.board.panels[1];
+  const activate = panel.activate.bind(panel);
+  const setPower = panel.setPower.bind(panel);
+  let stick = true;
+  panel.activate = () => {
+    if (stick && panel.regs.updateControl === 0xf7) {
+      stick = false;
+      panel.stuckBusy = true;
+    }
+    activate();
+  };
+  panel.setPower = (on) => {
+    setPower(on);
+    if (!on) {
+      panel.stuckBusy = false;
+    }
+  };
+  const image = new Uint8Array(RAM_BYTES).fill(0x3c);
+  emu.server.setImageBody(2, "stuck-mid-update", image);
+  emu.waitFor("screen 2 drawn", () => emu.displays.length > before, 90_000);
+  const display = emu.displays.at(-1);
+  assert.equal(display?.screen, 2);
+  assert.deepEqual(display.frame, image);
+  emu.waitForSerial("BUSY stayed high for 30000 ms: the panel is stuck", 1_000, at);
+  emu.waitForSerial("Screen 2 didn't draw its image, trying again with a full update", 1_000, at);
+  emu.waitFor(
+    "the shown message",
+    () => lastShown(emu)?.includes("stuck-mid-update") ?? false,
+    10_000,
+  );
+  assert.equal(emu.reboots, 0);
   assertNoPanelFaults(emu);
 });
 
