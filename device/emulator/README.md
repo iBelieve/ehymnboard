@@ -47,9 +47,9 @@ pnpm run lint           # oxlint, type-aware rules via tsrs
 ```
 
 CI runs the tests against the firmware the `firmware` job builds (the
-`emulator` job in `.github/workflows/ci.yml`). The whole suite takes a few seconds:
-sleeps jump straight to the next timer alarm, so simulated time runs far
-faster than real time.
+`emulator` jobs in `.github/workflows/ci.yml`, one per shard). The whole suite
+takes minutes even with the fast paths, though sleeps jump straight to the
+next timer alarm, so simulated time runs far faster than real time.
 
 | Test file               | Covers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

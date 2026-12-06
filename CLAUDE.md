@@ -26,7 +26,8 @@ while and count `emu.displays`, check this; keep them doing so.
 One GitHub Actions workflow, `.github/workflows/ci.yml`, runs every check on
 every push to master and every pull request, with no path filters, as
 parallel jobs. The test firmware is built once (the `firmware` job); the
-emulator, Autobahn and e2e jobs download it as an artifact. The `All green` job passes
+emulator (four shards), Autobahn and e2e jobs download it as an artifact
+(the `clang-tidy` job makes its own build, so as not to hold them up). The `All green` job passes
 only if every other job did and is the one required status check, so a new job needs no
 branch protection change, only a line in its `needs` (a step there fails if a
 job is missing). `check-pico-sdk.yml` is a separate weekly job, and

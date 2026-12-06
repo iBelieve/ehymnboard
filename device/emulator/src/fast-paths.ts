@@ -21,11 +21,14 @@
 // functions most of the emulated time went to (mbedTLS's big-number
 // arithmetic, SHA-256 and ChaCha20, the boot records' CRC-32), and the
 // Pico SDK's sleeps and busy waits, which an idle board spends its time in
-// (setting an alarm, waiting for its interrupt, then spinning on the timer). Each does exactly what the C does, to the
-// same memory, and charges the cycles the emulated code took (measured, to
-// within a few per cent), so the firmware's simulated time runs as before.
-// A wrong answer can't hide: the other end of every one is real (Node's TLS,
-// the server's signatures, the bootloader's CRC of what the firmware wrote).
+// (setting an alarm, waiting for its interrupt, then spinning on the
+// timer). Each does exactly what the C does, to the same memory, and charges
+// the cycles the emulated code took (measured, to within a few per cent), so
+// the firmware's simulated time runs as before. A wrong answer can't hide:
+// the other end of every one but the CRC is real (Node's TLS, the server's
+// signatures). The CRC's isn't: the firmware's and the bootloader's are both
+// answered here, so a wrong one would agree with itself; pio-bus.test.ts
+// runs with no fast paths at all.
 //
 // Functions are found by name in the build's ELFs, and a fast path only
 // takes a call whose code in flash is the ELF's: a board may run other code
@@ -68,7 +71,8 @@ function finish(board: FastPathBoard, cycles: number, result?: number) {
   if (result !== undefined) {
     core.registers[0] = result >>> 0;
   }
-  core.PC = core.LR & ~1;
+  // As `bx lr`: an exception return if a handler tail-called the function
+  core.BXWritePC(core.LR);
   board.clock.tick((cycles * 1e9) / (board.mcu.clocks.sysFreq || 125_000_000));
   return true;
 }
@@ -341,28 +345,39 @@ function timerMicros(mcu: RP2040) {
 /**
  * sleep_ms(ms): a tail call to sleep_until(now + ms), as it is in the C, so
  * that coming back to it after an interrupt doesn't start the sleep again.
+ * Only while flash holds this ELF's sleep_until() too: sleep_ms()'s own code
+ * matching says nothing of where another build put it.
  */
-function sleepMs(symbols: Map<string, number>): FastPath | undefined {
-  const sleepUntil = symbols.get("sleep_until");
-  if (sleepUntil === undefined) {
+function sleepMs(symbols: Map<string, number>, elf: Uint8Array): FastPath | undefined {
+  const at = symbols.get("sleep_until");
+  const sleepUntil = at === undefined ? undefined : at & ~1;
+  const code = sleepUntil === undefined ? undefined : elfBytes(elf, sleepUntil, MATCH_BYTES);
+  if (sleepUntil === undefined || !code) {
     return undefined;
   }
   return (board) => {
     const { mcu } = board;
+    const here = bytesAt(mcu, sleepUntil, MATCH_BYTES);
+    if (!code.every((byte, i) => byte === here[i])) {
+      return false;
+    }
     const r = mcu.core.registers;
     const target = Math.min(timerMicros(mcu) + r[0] * 1000, Number.MAX_SAFE_INTEGER);
     r[0] = target >>> 0;
     r[1] = Math.floor(target / TWO_32);
-    mcu.core.PC = sleepUntil & ~1;
+    mcu.core.PC = sleepUntil;
     return true;
   };
 }
 
 /**
  * The fast paths, by the name of the function each answers: each made from
- * the ELF's symbols, for those that need another function's address.
+ * the ELF and its symbols, for those that need another function.
  */
-const FAST_PATHS: Record<string, (symbols: Map<string, number>) => FastPath | undefined> = {
+const FAST_PATHS: Record<
+  string,
+  (symbols: Map<string, number>, elf: Uint8Array) => FastPath | undefined
+> = {
   mbedtls_mpi_core_mla: () => mpiCoreMla,
   mbedtls_mpi_core_sub: () => mpiCoreSub,
   mbedtls_internal_sha256_process: () => sha256Process,
@@ -404,7 +419,7 @@ export class FastPaths {
       const symbols = elfSymbols(elf);
       for (const [name, make] of Object.entries(paths)) {
         const at = symbols.get(name);
-        const run = at === undefined ? undefined : make(symbols);
+        const run = at === undefined ? undefined : make(symbols, elf);
         if (at === undefined || run === undefined) {
           continue;
         }

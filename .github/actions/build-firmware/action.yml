@@ -57,8 +57,12 @@ runs:
     # The compiler cache from the last build of this kind (a test build or a
     # release; each job saves its own, under the run's commit). Most of a
     # change's 1,300 or so compiles are the Pico SDK's, lwIP's and mbedTLS's,
-    # which hardly ever change, so they come from it.
+    # which hardly ever change, so they come from it. Not for a published
+    # release (release.yml): what it builds is signed for real boards, so it's
+    # built from source alone, never from objects another run left in a cache
+    # (any job on master could have saved one under a key this restores).
     - name: Compiler cache
+      if: github.event_name != 'release'
       uses: actions/cache@v6
       with:
         path: ${{ runner.temp }}/ccache
@@ -67,6 +71,7 @@ runs:
           ccache-${{ inputs.release == 'true' && 'release' || 'test' }}-${{ env.ARM_GCC_VERSION }}-${{ env.PICO_SDK_VERSION }}-
 
     - name: Set up ccache
+      if: github.event_name != 'release'
       shell: bash
       run: |
         echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
