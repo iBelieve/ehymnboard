@@ -60,8 +60,9 @@ export function Releases(props: Omit<RowProps, "installing" | "setInstalling">) 
                 <th>Tag</th>
                 <th>Published</th>
                 {/* Wide enough for Install on every board and Cancel, so the columns
-                    stay put when they show */}
-                <th className="text-right sm:min-w-56">Firmware</th>
+                    stay put when they show; only from md, as narrower the
+                    other columns can't make room for it */}
+                <th className="text-right md:min-w-56">Firmware</th>
               </tr>
             </thead>
             {releases.map((release) => (
