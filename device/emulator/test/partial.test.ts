@@ -22,7 +22,7 @@
 // the old one given, so a wrong old image shows up as a wrong frame.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { RAM_BYTES, ROW_BYTES } from "../src/epaper.ts";
+import { PARTIAL_REFRESH_MS, RAM_BYTES, ROW_BYTES } from "../src/epaper.ts";
 import type { Emulator } from "../src/emulator.ts";
 import { OtaBuild } from "../src/ota-image.ts";
 import {
@@ -95,6 +95,22 @@ function change(emu: Emulator, screen: number, draw = hymn) {
   return display.updateControl;
 }
 
+/**
+ * Gives every screen a new image at once and returns how the board drew
+ * them, once that round of updates is over.
+ */
+function changeAll(emu: Emulator) {
+  const before = emu.displays.length;
+  const images = [1, 2, 3].map((screen) => {
+    const image = hymn(++version);
+    emu.server.setImageBody(screen, `h${version}-${screen}`, image);
+    return image;
+  });
+  emu.waitFor("all three drawn", () => emu.displays.length === before + 3, 60_000);
+  waitForShown(emu, `h${version}-3`);
+  return { round: emu.displays.slice(before), images };
+}
+
 /** Boots with partial refresh on, and waits until the first images are on. */
 function bootPartial() {
   const emu = boot();
@@ -148,6 +164,32 @@ test("updates partially once it knows what a panel shows, fully every 5th time a
     Array.from({ length: 5 }, () => change(emu, 2)),
     [PARTIAL, PARTIAL, PARTIAL, PARTIAL, FULL],
   );
+  assertNoPanelFaults(emu);
+});
+
+test("updates every screen the lines change together, partially, once all three are downloaded", () => {
+  const { emu } = bootPartial();
+  const serialBefore = emu.serial.length;
+  const { round, images } = changeAll(emu);
+  assert.deepEqual(
+    round.map((d) => [d.screen, d.updateControl]),
+    [
+      [1, PARTIAL],
+      [2, PARTIAL],
+      [3, PARTIAL],
+    ],
+  );
+  round.forEach((d, i) => assert.deepEqual(d.frame, images[i], `screen ${d.screen}`));
+  // Every panel's waveform is loaded before any update starts, so they start
+  // a moment apart at most: each was still running when the last finished
+  const serial = emu.serial.slice(serialBefore);
+  assert.ok(
+    serial.lastIndexOf("New image for screen") < serial.indexOf("Turning on display"),
+    "all three downloaded before any update starts",
+  );
+  const finished = round.map((d) => d.atMs);
+  const spread = Math.max(...finished) - Math.min(...finished);
+  assert.ok(spread < PARTIAL_REFRESH_MS, `screens refresh together, finishing ${spread} ms apart`);
   assertNoPanelFaults(emu);
 });
 

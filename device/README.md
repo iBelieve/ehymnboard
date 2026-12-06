@@ -208,25 +208,51 @@ update stay as they are. A change that arrives while the board is drawing
 another waits for it to finish, so its own panels go together too. Older
 firmware ignores the option.
 
+### Updating the panels together
+
+When the lines change on more than one screen, the panels change together,
+once every new image is downloaded, rather than one after another between
+the downloads. The board has no room for three 81,600-byte images, so each
+panel's controller holds its own: after each download the board powers that
+panel on and writes the image to its RAM (and the old one, for a partial
+update) without starting the update. Once the downloads are done it starts
+every loaded panel's update, one straight after another, waits for all their
+BUSY pins to go low, and switches each off as it finishes. A partial update
+loads Waveshare's waveform only then, after the images rather than before
+them as in Waveshare's driver, because that step turns on the controller's
+analog circuits, which shouldn't stay on while the board downloads the other
+images. Every panel's waveform is loaded before any update starts: loading
+one keeps its panel busy for a moment, which would otherwise keep the board
+from seeing at once an update that ended too soon to have drawn. A screen
+whose download fails doesn't hold up the others: they're drawn, and it's
+retried 15 seconds later.
+
+The panels share only the SPI clock and data lines (each has its own chip
+select, data/command, reset, BUSY and power pin), so loading one while
+another updates is fine, and all three run off the Pico W's 3V3 pin, which
+Raspberry Pi says to keep under 300 mA. Waveshare rates a refresh at 66 mW,
+about 20 mA a panel.
+
 The board checks that a panel really drew: the controller raises BUSY a
 moment after the update's command, and a panel that isn't connected never
 does, so the board waits up to 100 ms for BUSY to go high before waiting for it to
 go low. After BUSY goes low it waits 20 ms more before the next command or cutting
 the panel's power, as Waveshare's drivers do. A panel that didn't draw (BUSY never went high, or went low far too
-soon) gets a second try at once, after 100 ms without power, with a full
-update (the one time a round can mix full and partial updates). If that fails too, what the panel shows is unknown (it may show
-neither image): the board reports that screen as never drawn (`-` in `shown`),
-so its next update is a full one, and doesn't try again until the server
-wants another image for that screen (its lines change) or asks for the
+soon) is downloaded and drawn again at once with a full update, in the next
+round (all full updates, which holds only that panel unless the lines changed
+again meanwhile). If that fails too, what the panel shows is unknown (it may
+show neither image): the board reports that screen as never drawn (`-` in
+`shown`), so its next update is a full one, and doesn't try again until the
+server wants another image for that screen (its lines change) or asks for the
 nightly redraw. It saves the screen as given up on that image (`!` and the
 start of its ETag, where the ETag goes), so a reconnect, a firmware upload or
 a reboot doesn't try it again either, and the other screens' changes don't
-include it, so they still update partially. Trying again on a timer could make a panel whose BUSY can't be read
-flash, cut short, over and over during a service. A panel whose BUSY stays
-high (a stuck controller: more than 1 s after a reset, or 30 s into an
-update) counts as one that didn't draw too. The board used to reboot for it,
-which left it rebooting every round: redrawing the screens before the stuck
-one each time, and never reaching the screens after it.
+include it, so they still update partially. Trying again on a timer could make
+a panel whose BUSY can't be read flash, cut short, over and over during a
+service. A panel whose BUSY stays high (a stuck controller: more than 1 s
+after a reset or the partial waveform's power-on, or 30 s into an update)
+counts as one that didn't draw too, and is switched off; the others draw as
+usual. The board used to reboot for it, which left it rebooting every round.
 
 The upgrade request carries the same query string as every other request
 (`device_id`, `saved_state_writes`, `watchdog_caused_reboot`,

@@ -21,6 +21,7 @@
 #include <stdio.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -34,8 +35,6 @@ enum class PanelUpdate : uint8_t
 {
     // The panel ran the update
     DRAWN,
-    // displayPartial only: the old image doesn't unpack, so nothing was sent
-    NO_OLD_IMAGE,
     // The panel never started the update, or ended it far too soon to have
     // drawn anything (it isn't connected, or it missed a command)
     NO_RESPONSE,
@@ -63,22 +62,50 @@ class Waveshare13K
     bool init();
     void shutdown();
 
-    // A full update to `buffer`: DRAWN, or NO_RESPONSE. Call init() first.
-    PanelUpdate display(const std::array<uint8_t, 81600> &buffer);
+    // Loads `buffer` into the panel's RAM for a full update, which
+    // startUpdate() then runs. Call init() first.
+    void loadFull(const std::array<uint8_t, 81600> &buffer);
 
     /**
-     * A partial update to `buffer` from `old_packed` (see shown_images.h),
-     * which must be what the panel shows: only the pixels that differ are
-     * driven, in about a second and without flashing. NO_OLD_IMAGE, having
-     * drawn nothing, if `old_packed` isn't an image; then the caller does a
-     * full update. Call init() first, as for display().
+     * Loads `buffer` into the panel's RAM for a partial update from
+     * `old_packed` (see shown_images.h), which must be what the panel shows:
+     * only the pixels that differ are driven, in about a second and without
+     * flashing. False, having sent nothing, if `old_packed` isn't an image;
+     * then the caller loads a full update instead. Call init() first.
      */
-    PanelUpdate displayPartial(const std::vector<uint8_t> &old_packed, const std::array<uint8_t, 81600> &buffer);
+    bool loadPartial(const std::vector<uint8_t> &old_packed, const std::array<uint8_t, 81600> &buffer);
+
+    // Gets the panel ready to run the update loaded (loadFull or
+    // loadPartial): for a partial one, loads its waveform, which keeps the
+    // panel busy for a moment. Call it before startUpdate(). False if the
+    // panel stayed busy (its controller is stuck): then shutdown().
+    bool prepareUpdate();
+
+    // Starts the update loaded and prepared, and returns once the panel is
+    // busy with it. False if it never got busy: it didn't start the update
+    // (it isn't connected, or it missed a command).
+    bool startUpdate();
+
+    // Whether the panel is still busy with the update startUpdate() started
+    bool updating();
+
+    // Whether the update startUpdate() started has kept the panel busy for so
+    // long that its controller is stuck: then shutdown(); it didn't draw
+    bool stuck() const;
+
+    // How the update startUpdate() started went, once it's over (updating()
+    // is false): DRAWN, or NO_RESPONSE if it ended far too soon to have drawn
+    // anything
+    PanelUpdate updateEnded();
+
+    // Whether the panel has had its moment after the update ended
+    // (updateEnded), as Waveshare's drivers wait 20 ms after BUSY goes low
+    // before the next command or cutting the panel's power
+    bool settled() const;
 
   private:
     void setRamCounters();
     bool loadPartialWaveform();
-    PanelUpdate turnOnDisplay(uint8_t update_control, uint32_t min_busy_ms);
 
     void sendCommand(uint8_t command);
     void sendData(uint8_t data);
@@ -87,7 +114,6 @@ class Waveshare13K
     bool waitUntilIdle(uint32_t timeout_ms);
     bool waitWhileBusy(uint32_t timeout_ms);
     bool waitForBusy();
-    PanelUpdate waitForUpdate(uint32_t min_busy_ms);
 
     bool hardwareReset();
     bool softwareReset();
@@ -99,4 +125,8 @@ class Waveshare13K
     OutputPin dc;
     OutputPin reset;
     InputPin busy;
+    // The update loaded, and when it started
+    bool partial = false;
+    uint32_t update_started_ms = 0;
+    uint32_t update_ended_ms = 0;
 };

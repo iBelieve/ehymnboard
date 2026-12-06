@@ -56,11 +56,15 @@ test("each screen gets exactly the full update sequence Waveshare documents", ()
     );
     assert.equal(panel.powered, false);
   }
-  // The updates run one after another, each taking the panel's refresh time.
-  const gaps = emu.displays.slice(1).map((d, i) => d.atMs - emu.displays[i].atMs);
-  for (const gap of gaps) {
-    assert.ok(gap >= REFRESH_MS, `screens refresh in turn, ${gap} ms apart`);
-  }
+  // Every image is downloaded and loaded before any panel starts updating,
+  // and then the three update together: each was still refreshing when the
+  // last one finished.
+  const lastDownload = emu.serial.lastIndexOf("New image for screen");
+  const firstUpdate = emu.serial.indexOf("Turning on display");
+  assert.ok(lastDownload < firstUpdate, "all three downloaded before any update starts");
+  const finished = emu.displays.map((d) => d.atMs);
+  const spread = Math.max(...finished) - Math.min(...finished);
+  assert.ok(spread < REFRESH_MS / 10, `screens refresh together, finishing ${spread} ms apart`);
   assert.deepEqual(
     emu.displays.map((d) => d.updateControl),
     [0xf7, 0xf7, 0xf7],
@@ -142,6 +146,38 @@ test("a panel whose BUSY sticks high during an update is given up on after 30 s 
     () => lastShown(emu)?.includes("stuck-mid-update") ?? false,
     10_000,
   );
+  assert.equal(emu.reboots, 0);
+  assertNoPanelFaults(emu);
+});
+
+test("a panel stuck busy in its update counts as one that didn't draw, beside the others drawing", () => {
+  const emu = boot();
+  const at = waitForFirstImages(emu);
+  const before = emu.displays.length;
+  emu.board.panels[1].stuckInUpdate = true;
+  const images = [1, 2, 3].map((screen) => {
+    const image = new Uint8Array(RAM_BYTES).fill(0x10 * screen);
+    emu.server.setImageBody(screen, `stuck-${screen}`, image);
+    return image;
+  });
+  // Tried twice (the second time in a round of its own), 30 s each
+  emu.waitForSerial("Screen 2 didn't draw its image again", 150_000, at);
+  emu.waitFor("the shown message", () => lastShown(emu) === "shown stuck-1 - stuck-3", 30_000);
+  const drawn = emu.displays.slice(before);
+  assert.deepEqual(
+    drawn.map((d) => d.screen),
+    [1, 3],
+    "screens 1 and 3 drew beside screen 2",
+  );
+  assert.deepEqual(drawn[0]?.frame, images[0]);
+  assert.deepEqual(drawn[1]?.frame, images[2]);
+  assert.equal(count(emu, "BUSY stayed high for 30000 ms: the panel is stuck"), 2);
+  assert.ok(
+    emu.board.panels.every((p) => !p.powered),
+    "every panel switched off",
+  );
+  emu.run(60_000);
+  assert.equal(emu.displays.length, before + 2, "nothing else drawn");
   assert.equal(emu.reboots, 0);
   assertNoPanelFaults(emu);
 });
