@@ -23,7 +23,7 @@
 
 #pragma once
 
-// tls.cpp checks that this file, and not the bootloader's, is in use
+// tls.cpp checks that this file, and not another mbedtls_config.h, is in use
 #define EHYMNBOARD_MBEDTLS_CONFIG 1
 
 // --- AES (TLS's AES-GCM suites) and SHA-256 (TLS, OTA images) -------------

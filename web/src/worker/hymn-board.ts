@@ -469,9 +469,9 @@ export class HymnBoard extends DurableObject<Env> {
       return false;
     }
     console.log(`Secret reset, may enroll until ${until}: ${this.nameOf(id)} (${id})`);
-    // A socket that came with an old secret mustn't outlive it, and one
-    // without lets the board enroll when it reconnects, in seconds. Its
-    // panels stay as they are: a board only redraws for new lines
+    // A socket that came with an old secret mustn't outlive it, and closing
+    // it lets the board enroll when it reconnects, in seconds. Its panels
+    // stay as they are: a board only redraws for new lines
     this.closeSocketsOf(id, "secret reset");
     return true;
   }
@@ -703,7 +703,7 @@ export class HymnBoard extends DurableObject<Env> {
 
   /**
    * A board's upgrade request, whose Upgrade header the Worker checked.
-   * Refuses a board without a record, or with the wrong secret (see
+   * Refuses a board without a record, or without its secret (see
    * boards.ts); otherwise accepts the socket, closes any older one from the
    * same board, and sends the board its state.
    */

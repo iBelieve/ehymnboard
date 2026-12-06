@@ -470,7 +470,7 @@ void ota_handle_boot()
 {
     printf("Firmware version: %s\n", FIRMWARE_VERSION);
     printf("OTA: running from slot %s, %s\n", running_slot() == 0 ? "A" : "B",
-           can_install_updates() ? "A/B bootloader" : "before the A/B bootloader");
+           can_install_updates() ? "A/B bootloader" : "no A/B bootloader");
 
     booted_after_update = after_firmware_update();
 
@@ -499,9 +499,8 @@ void ota_handle_boot()
 
 static bool firmware_committed = false;
 
-// Tells the bootloader this firmware works, so it won't be rolled back (and
-// moves the board to the A/B bootloader if it isn't on it). Only writes to
-// flash when that changes something.
+// Tells the bootloader this firmware works, so it won't be rolled back. Only
+// writes to flash when that changes something.
 static void ota_commit_firmware()
 {
     if (firmware_committed)

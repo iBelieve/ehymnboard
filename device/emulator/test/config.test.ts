@@ -24,12 +24,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { FlashOp } from "../src/board.ts";
 import type { Emulator } from "../src/emulator.ts";
-import { DEFAULT_CONFIG } from "../src/device-config.ts";
+import { CONFIG_OFFSET, DEFAULT_CONFIG } from "../src/device-config.ts";
 import { OtaBuild } from "../src/ota-image.ts";
 import { boot, count, FIRMWARE, waitForFirstImages } from "./helpers.ts";
 
 /** The config's sector (config_store.cpp), of four 1 KB records, and SavedState's after it */
-const CONFIG = 0x1fe000;
+const CONFIG = CONFIG_OFFSET;
 const RECORD = 0x400;
 const SAVED_STATE = 0x1ff000;
 const SECTOR_SIZE = 0x1000;

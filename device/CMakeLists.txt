@@ -101,8 +101,7 @@ endfunction()
 # Flash layout, as in src/boot_control.h: the bootloader in the first three
 # sectors of its area (BOOTLOADER_MAX_SIZE, leaving room for a second copy
 # later), and the two slots (each less the signed image's 256-byte trailer,
-# and room for a second that images sealed for pico_fota_bootloader had; see
-# cmake/ota_image.py)
+# and room for a second that images sealed for pico_fota_bootloader had)
 set(EHB_BOOTLOADER_ORIGIN 0x10001000)
 set(EHB_BOOTLOADER_LENGTH 0x3000)
 set(EHB_SLOT_A_ORIGIN 0x1000A000)

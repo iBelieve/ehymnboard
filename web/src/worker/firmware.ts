@@ -167,10 +167,13 @@ export async function releaseError(
   version: string,
   key: CryptoKey,
 ): Promise<string | null> {
-  const error = uploadError(bundle);
   const images = splitImages(bundle);
-  if (error !== null || typeof images === "string") {
-    return error ?? "It isn't a bundle of both slots' images";
+  if (typeof images === "string") {
+    return images;
+  }
+  const error = uploadError(bundle);
+  if (error !== null) {
+    return error;
   }
   const signed: SignedImage[] = [];
   for (const [slot, image] of images.entries()) {

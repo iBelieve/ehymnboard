@@ -247,6 +247,8 @@ describe("enrolling", () => {
   });
 
   test("a board from EXTRA_DEVICE_IDS never enrolls: it has no record to let", async () => {
+    // The one board that connects without a secret: it has no record to check one against
+    expect(await connect(EXTRA)).toBe(101);
     expect(await connect(EXTRA, SECRET)).toBe(101);
     expect((await board(EXTRA))?.known).toBe(false);
     expect((await admin("POST", `/api/boards/${EXTRA}/reset-secret`)).status).toBe(404);
