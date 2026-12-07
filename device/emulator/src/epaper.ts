@@ -29,7 +29,7 @@
 // byte stream. A partial update (display mode 2) changes only the pixels
 // where the BW RAM differs from the RED RAM, as the differential waveform
 // does, so a wrong old image in the RED RAM leaves the wrong pixels on the
-// panel. Breaking a rule from the manual (a command while BUSY is high,
+// panel. Breaking a rule from the manual (a command while it's busy,
 // a short parameter list, a write while unpowered) is recorded in `faults`.
 
 export const WIDTH = 960;
@@ -44,6 +44,12 @@ export const REFRESH_MS = 4000;
 export const PARTIAL_REFRESH_MS = 600;
 // Not in the manual: the reference sequence only says to wait for BUSY.
 const RESET_BUSY_MS = 1;
+// Not in the manual either: how long after a command the controller raises
+// BUSY. A host that reads BUSY straight after the command sees it low, as
+// GxEPD2 allows for ("add some margin to become active"). The controller is
+// busy from the command on, so a command or a power cut in the meantime is a
+// fault, and cutting the power ends the update with nothing drawn.
+export const BUSY_RISE_MS = 0.5;
 const SWRESET_BUSY_MS = 10;
 const UPDATE_WITHOUT_DISPLAY_MS = 100;
 
@@ -148,6 +154,21 @@ export class EPaperPanel {
   onDisplay: (display: PanelDisplay) => void = () => {};
   /** Test hook: when true, BUSY never drops after it goes high. */
   stuckBusy = false;
+  /**
+   * Test hook: when true, the panel acts as if it weren't connected: it
+   * ignores every pin and byte, and BUSY reads low. Change it only while the
+   * board has the panel's power off: the power and reset pins changing
+   * meanwhile go unseen, so the model can't follow them.
+   */
+  unresponsive = false;
+  /**
+   * Test hook: this many master activations (0x20) that would update the
+   * display are missed, as if the command never arrived: BUSY stays low
+   * and nothing is drawn.
+   */
+  missUpdates = 0;
+  /** How long after a command BUSY goes high (BUSY_RISE_MS unless a test changes it). */
+  busyRiseMs = BUSY_RISE_MS;
 
   powered = false;
   inReset = false;
@@ -177,12 +198,12 @@ export class EPaperPanel {
   }
 
   setPower(on: boolean) {
-    if (on === this.powered) {
+    if (this.unresponsive || on === this.powered) {
       return;
     }
     this.finishCommand();
     if (!on && this.busy && !this.stuckBusy) {
-      this.fault("power cut while BUSY is high");
+      this.fault("power cut while the controller is busy");
     }
     this.powered = on;
     this.transcript.push(on ? "power on" : "power off");
@@ -199,6 +220,9 @@ export class EPaperPanel {
 
   /** RES# is active low: high is normal operation. */
   setReset(high: boolean) {
+    if (this.unresponsive) {
+      return;
+    }
     if (!this.powered || high === !this.inReset) {
       this.inReset = !high;
       return;
@@ -215,14 +239,19 @@ export class EPaperPanel {
     this.busyFor(RESET_BUSY_MS);
   }
 
+  /** Busy for `ms` from when BUSY goes high, `busyRiseMs` from now. */
   busyFor(ms: number, then = () => {}) {
     const generation = this.generation;
     this.busy = true;
-    this.setBusy(true);
+    this.after(this.busyRiseMs, () => {
+      if (generation === this.generation && this.busy) {
+        this.setBusy(true);
+      }
+    });
     if (this.stuckBusy) {
       return;
     }
-    this.after(ms, () => {
+    this.after(this.busyRiseMs + ms, () => {
       if (generation === this.generation) {
         this.busy = false;
         this.setBusy(false);
@@ -233,6 +262,9 @@ export class EPaperPanel {
 
   /** One byte clocked in while CS# is low; isData is the D/C# pin. */
   byte(value: number, isData: boolean) {
+    if (this.unresponsive) {
+      return;
+    }
     if (!this.powered) {
       this.fault(`SPI byte ${hex(value)} while the panel is powered off`);
       return;
@@ -242,8 +274,9 @@ export class EPaperPanel {
       return;
     }
     if (this.busy) {
-      // Manual note 5-4: while BUSY is high no command should be sent.
-      this.fault(`${isData ? "data" : "command"} ${hex(value)} sent while BUSY is high`);
+      // Manual note 5-4: while BUSY is high no command should be sent. The
+      // controller is busy from the command on, before BUSY goes high.
+      this.fault(`${isData ? "data" : "command"} ${hex(value)} sent while the controller is busy`);
       return;
     }
     if (this.deepSleep) {
@@ -435,6 +468,11 @@ export class EPaperPanel {
     }
     if (!(control & UPDATE_DISPLAY)) {
       this.busyFor(UPDATE_WITHOUT_DISPLAY_MS);
+      return;
+    }
+    if (this.missUpdates > 0) {
+      this.missUpdates--;
+      this.transcript.push("(master activation missed)");
       return;
     }
     const partial = (control & DISPLAY_MODE_2) !== 0;
