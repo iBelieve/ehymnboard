@@ -268,11 +268,12 @@ app.get("/firmware/latest", async (c) => {
 // Boards check the image's signature, so it's safe to serve publicly. `slot`
 // is the A/B bootloader's slot the board installs into (see firmware.ts).
 app.get("/firmware/image", async (c) => {
+  const deviceId = c.req.query("device_id");
   const slot = parseSlot(c.req.query("slot"));
   if (slot === null) {
+    console.log(`Refused a firmware download that named no slot: ${deviceId ?? "no device_id"}`);
     return c.text("Expected slot=a or slot=b\n", 400);
   }
-  const deviceId = c.req.query("device_id");
   const { firmware, board: device } = await board(c.env).getFirmwareImage(deviceId);
 
   if (!firmware) {

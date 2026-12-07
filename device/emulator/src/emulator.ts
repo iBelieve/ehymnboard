@@ -215,7 +215,11 @@ export class MockServer {
     if (req.path === "/firmware/image") {
       const slot = req.query.slot;
       if (slot !== "a" && slot !== "b") {
-        return { status: 400 };
+        return {
+          status: 400,
+          headers: { "Content-Type": "text/plain" },
+          body: "Expected slot=a or slot=b\n",
+        };
       }
       if (!firmware) {
         return { status: 404 };

@@ -63,7 +63,7 @@ export function uploadError(data: Bytes): string | null {
   return null;
 }
 
-/** The slot a board asked for (`a` or `b`), or null if it named none. */
+/** The slot a board asked for (`a` or `b`), or null if it named neither. */
 export function parseSlot(slot: string | undefined): Slot | null {
   return slot === "a" || slot === "b" ? slot : null;
 }

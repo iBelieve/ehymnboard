@@ -250,7 +250,7 @@ curl -H "X-Api-Key: $HYMNBOARD_API_KEY" \
   https://hymnboard.sonrise.io/firmware
 ```
 
-Every board running a different version installs it, unless its own build is of a later commit (see [Signing](#signing)): the server pushes the new version to each connected board at once. The server sends each board the image for its other slot (slot A's to a board that doesn't say, as boards on pico_fota_bootloader didn't), and refuses an upload that isn't a bundle of both. A new firmware commits itself on the first `state` message it gets over its socket. Before committing it also checks that it can make an ordinary request (`/firmware/latest`): if that fails five times, half a minute apart, it gives up its trial and reboots to be rolled back. The Hymn Boards page shows each board's firmware version and any rollback.
+Every board running a different version installs it, unless its own build is of a later commit (see [Signing](#signing)): the server pushes the new version to each connected board at once. The server sends each board the image for its other slot (a request that names neither `slot=a` nor `slot=b` gets a 400), and refuses an upload that isn't a bundle of both. A new firmware commits itself on the first `state` message it gets over its socket. Before committing it also checks that it can make an ordinary request (`/firmware/latest`): if that fails five times, half a minute apart, it gives up its trial and reboots to be rolled back. The Hymn Boards page shows each board's firmware version and any rollback.
 
 Notes:
 

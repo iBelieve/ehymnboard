@@ -62,6 +62,7 @@ faster than real time.
 | `ota.test.ts`           | OTA updates through the A/B bootloader: installed into the other slot, committed once live, kept through a power cut, the next one back into slot A; rolled back after the trial boots, tried once more if it never reached the server, then skipped; tried again after a rollback when its trial fell in an outage, or when the old firmware can't get online either; rolled back at once when it can't make requests; a power cut during a trial boot; pushed over the socket; a failed check retried within 5 minutes; hourly checks; power cut mid-download; the bundle to upload is the build's two signed images                                                                                                              |
 | `ota-rejects.test.ts`   | OTA images refused or given up on (changed after signing, another key, unsigned, for or built for the other slot, another version, an older release, bad size, cut off, stalled, replaced) leave the board on its firmware, working; a refused image has the start of its slot erased                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `power-cuts.test.ts`    | A power cut during each boot record write of an update (the installer's, the bootloader's trial boot, the commit) leaves the board working, and on the update; a power cut while a rollback is noted neither redraws the panels nor rejects the next update                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `config.test.ts`        | The board's own config, set over USB: a fresh board joins a network set over USB without a reboot and keeps it, networks added, changed and removed, the server set over USB, its secret (made at boot if none) sent on its socket, bad commands refused, flash written only for changes, a power cut while saving keeps the last config, new firmware on trial not rebooted                                                                                                                                                                                                                                                                                                                                                        |
 
 ## Run the firmware interactively
 
@@ -91,7 +92,10 @@ node src/run.ts ../build/ehymnboard.uf2 --seconds 60   # simulated seconds
   panel refresh with the image now on it, `reboots` the watchdog resets.
 - `board.panels[i]` is each screen's controller: `transcript` (every command,
   its data, and power and reset events), `faults` (rules from the panel manual
-  the firmware broke), and `stuckBusy` to make one hang.
+  the firmware broke), `stuckBusy` to make one hang, `missUpdates` to make it
+  miss that many display updates (BUSY stays low, nothing is drawn),
+  `unresponsive` to make it act as if it weren't connected, and `busyRiseMs`
+  for how long BUSY takes to go high after a command.
 - `server.firmware = { version, images: [a, b] }` offers an OTA update, as the
   real server does after an upload, serving each slot's image for `?slot=`
   (`server.setFirmware()` also pushes it). `OtaBuild` (`src/ota-image.ts`)
@@ -131,7 +135,10 @@ The emulator's source is in `src/` and its tests are in `test/`.
 - `epaper.ts` models the Waveshare 13.3" e-Paper HAT (K): its SSD1677
   command set with parameter counts, the RAM window and address counters (X in
   pixels, 8 per byte), data entry modes, gate lines, hardware and software
-  reset, deep sleep, and BUSY for the manual's typical 4 s full update. What a
+  reset, deep sleep, and BUSY for the manual's typical 4 s full update. The
+  controller is busy from the command on, but BUSY only goes high half a
+  millisecond later, so firmware that reads it straight after the command
+  and cuts the power cuts the update short (a fault, with nothing drawn). What a
   screen shows is its RAM as addressed, so a wrong window or entry mode shows
   up as a wrong image. Sources: the panel's user manual (Rev 1.0, sections 6,
   7.2 and 10.2) and Waveshare's epd13in3k drivers.
