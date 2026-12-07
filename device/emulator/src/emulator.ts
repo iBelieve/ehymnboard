@@ -213,6 +213,10 @@ export class MockServer {
       return { status: 200, headers: { "Content-Type": "text/plain" }, body: firmware.version };
     }
     if (req.path === "/firmware/image") {
+      const slot = req.query.slot;
+      if (slot !== "a" && slot !== "b") {
+        return { status: 400 };
+      }
       if (!firmware) {
         return { status: 404 };
       }
@@ -222,8 +226,7 @@ export class MockServer {
       return {
         status: 200,
         headers: { "Content-Type": "application/octet-stream" },
-        // As the real server: slot A's for a board that doesn't say
-        body: firmware.images[req.query.slot === "b" ? 1 : 0],
+        body: firmware.images[slot === "b" ? 1 : 0],
       };
     }
     return { status: 404 };

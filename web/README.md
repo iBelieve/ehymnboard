@@ -16,16 +16,14 @@ Cloudflare as the Worker `hymnboard`, at `hymnboard.sonrise.io` (see
 | `src/shared/` | Code both sides run: screen geometry, API types, and the 1-bit text rasterizer (opentype.js + scanline fill) |
 | `test/`       | Rasterizer tests against reference screens (`fixtures/render/`) and endpoint tests in the Workers runtime    |
 
-The device endpoints answer byte for byte as the old Flask server's did
-(`server/` at commit 02ece7f): `GET /images/{1,2,3}` returns the raw
+The firmware hard-codes the device endpoints, so they keep their paths,
+query parameters and response bytes: `GET /images/{1,2,3}` returns the raw
 81,600-byte buffer with a bare SHA-1 `ETag` (or 304 for a matching `?etag=`,
 unless `&redraw=1`, which newer boards add when redrawing; see below),
 plus `/device_booted`, `/ok` and the OTA endpoints `/firmware/latest` and
 `/firmware/image`. A release is uploaded as a bundle of two images, one for
 each slot of the boards' A/B bootloader, and `/firmware/image?slot=b` (or
-`a`) serves one of them; without `slot` it serves slot A's, as boards on
-pico_fota_bootloader, before the A/B bootloader, did (see
-`src/worker/firmware.ts`).
+`a`) serves one of them (see `src/worker/firmware.ts`).
 
 Boards also keep a WebSocket open at `GET /ws` (the messages are in
 [device/README.md](../device/README.md#talking-to-the-server)), so the

@@ -3,9 +3,9 @@
 E-ink hymn board: `device/` is Raspberry Pi Pico W firmware (C++, pico-sdk,
 CMake), `web/` is the server: a Hono Worker + Durable Object + D1 + React admin,
 in production on Cloudflare Workers (`hymnboard.sonrise.io`, deployed from
-master by Workers Builds). It replaced a Flask app
-(`server/`, last at commit 02ece7f) and its device endpoints
-answer byte-for-byte as they did. `hardware/` is the KiCad design
+master by Workers Builds). The firmware hard-codes the device endpoints, so
+they keep their paths and answer byte for byte as they do now (see "web/"
+below). `hardware/` is the KiCad design
 (no CI). `web/`, `e2e/` and `device/emulator/` are one pnpm workspace,
 rooted at the repository root (see "pnpm workspace" below).
 
@@ -159,9 +159,7 @@ All checks below must pass; run them locally before committing.
   on for every board
 - Don't change the device endpoints' paths, query parameters or response
   bytes, or the `/ws` messages (`state` and its `partial` option, `ping`/`pong`,
-  `shown`, `redraw`, close codes): the firmware hard-codes them. `/firmware/image`
-  without `slot` must keep serving slot A's image, as boards on
-  pico_fota_bootloader, which sent no `slot`, got. The rasterizer
+  `shown`, `redraw`, close codes): the firmware hard-codes them. The rasterizer
   is checked bit for bit against reference screens in `test/fixtures/render/`
   (`test/render.test.ts`); regenerate them only after a deliberate rendering
   change, with

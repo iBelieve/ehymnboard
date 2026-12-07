@@ -3,11 +3,10 @@
 // linked to run from each; the build's ehymnboard_ota_bundle.bin): an 8-byte
 // magic, each image's length (little-endian 32-bit), then image A and image B.
 // A board asks for the image for the slot it isn't running from
-// (`/firmware/image?slot=a|b`); one that doesn't say gets slot A's, as boards
-// on pico_fota_bootloader, before the A/B bootloader, did. A single image, as
-// uploaded for those boards, is refused: firmware that expects
-// pico_fota_bootloader mustn't run on a board on the A/B bootloader (it reads
-// and writes that bootloader's flags where the boot record now is).
+// (`/firmware/image?slot=a|b`). A single image is refused: firmware built for
+// pico_fota_bootloader, which boards ran before the A/B bootloader, mustn't
+// run on a board on it (it reads and writes that bootloader's flags where the
+// boot record now is).
 
 // Must match the device: images are written to flash in 256-byte pages and a
 // slot is 1000 KB
@@ -64,12 +63,17 @@ export function uploadError(data: Bytes): string | null {
   return null;
 }
 
+/** The slot a board asked for (`a` or `b`), or null if it named none. */
+export function parseSlot(slot: string | undefined): Slot | null {
+  return slot === "a" || slot === "b" ? slot : null;
+}
+
 /**
- * The image to send a board that asked for `slot` (any other value is slot
- * A), from a valid upload; null if it isn't one. A buffer of its own, not a
- * view: workerd sends a view as a stream, with no Content-Length.
+ * The image for `slot` from a valid upload; null if it isn't one. A buffer of
+ * its own, not a view: workerd sends a view as a stream, with no
+ * Content-Length.
  */
-export function slotImage(upload: Bytes, slot: string | undefined): ArrayBuffer | null {
+export function slotImage(upload: Bytes, slot: Slot): ArrayBuffer | null {
   const images = splitImages(upload);
   if (typeof images === "string") {
     return null;

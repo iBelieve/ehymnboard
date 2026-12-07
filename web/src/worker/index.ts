@@ -9,7 +9,7 @@ import {
   pingHealthcheck,
 } from "./boards";
 
-import { FIRMWARE_VERSION_PATTERN, slotImage, uploadError } from "./firmware";
+import { FIRMWARE_VERSION_PATTERN, parseSlot, slotImage, uploadError } from "./firmware";
 import { fetchRelease, listReleases } from "./releases";
 import { STUCK_ETAG_DOWNLOADS } from "./hymn-board";
 import * as accounts from "./accounts";
@@ -268,6 +268,10 @@ app.get("/firmware/latest", async (c) => {
 // Boards check the image's signature, so it's safe to serve publicly. `slot`
 // is the A/B bootloader's slot the board installs into (see firmware.ts).
 app.get("/firmware/image", async (c) => {
+  const slot = parseSlot(c.req.query("slot"));
+  if (slot === null) {
+    return c.text("Expected slot=a or slot=b\n", 400);
+  }
   const deviceId = c.req.query("device_id");
   const { firmware, board: device } = await board(c.env).getFirmwareImage(deviceId);
 
@@ -278,7 +282,6 @@ app.get("/firmware/image", async (c) => {
   if (c.req.query("target_version") !== firmware.version) {
     return c.body(null, 409);
   }
-  const slot = c.req.query("slot");
   const image = slotImage(new Uint8Array(firmware.image), slot);
   if (!image) {
     return c.body(null, 404);

@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   FIRMWARE_MAX_SIZE,
   importOtaKey,
+  parseSlot,
   releaseError,
   slotImage,
   uploadError,
@@ -25,10 +26,11 @@ describe("bundles", () => {
     expect(bytes(slotImage(upload, "b"))).toEqual(B);
   });
 
-  test("serve slot A's to a board that doesn't name a slot", () => {
-    const upload = bundle(A, B);
-    expect(bytes(slotImage(upload, undefined))).toEqual(A);
-    expect(bytes(slotImage(upload, "c"))).toEqual(A);
+  test("only to a board that names its slot", () => {
+    expect(parseSlot("a")).toBe("a");
+    expect(parseSlot("b")).toBe("b");
+    expect(parseSlot(undefined)).toBeNull();
+    expect(parseSlot("c")).toBeNull();
   });
 
   test("are checked image by image", () => {
@@ -49,7 +51,7 @@ test("a single image, as boards from before the A/B bootloader took, is refused"
   const refusal = "It isn't a bundle of both slots' images (ehymnboard_ota_bundle.bin)";
   expect(uploadError(A)).toBe(refusal);
   expect(uploadError(new Uint8Array(0))).toBe(refusal);
-  for (const slot of [undefined, "a", "b"]) {
+  for (const slot of ["a", "b"] as const) {
     expect(slotImage(A, slot)).toBeNull();
   }
 });
