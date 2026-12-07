@@ -19,3 +19,10 @@ test("older dates are absolute, in local time", () => {
   const localNoon = new Date(2026, 10, 1, 12);
   expect(prettyDate(localNoon.toISOString(), new Date(2026, 10, 22, 12))).toBe("on 01 Nov 26");
 });
+
+test("older dates can leave out the on", () => {
+  const localNoon = new Date(2026, 10, 1, 12);
+  const later = new Date(2026, 10, 22, 12);
+  expect(prettyDate(localNoon.toISOString(), later, { on: false })).toBe("01 Nov 26");
+  expect(prettyDate("2026-11-22T09:00:00Z", now, { on: false })).toBe("3 hours ago");
+});

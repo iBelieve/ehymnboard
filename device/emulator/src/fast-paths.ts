@@ -32,7 +32,7 @@
 //
 // Functions are found by name in the build's ELFs, and a fast path only
 // takes a call whose code in flash is the ELF's: a board may run other code
-// at the same address (pico_fota_bootloader, or another build in a slot).
+// at the same address (another build in a slot).
 import type { RP2040 } from "rp2040js";
 import { elfBytes, elfSymbols } from "./elf.ts";
 

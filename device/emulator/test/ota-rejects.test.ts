@@ -22,7 +22,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import type { Emulator } from "../src/emulator.ts";
-import { OtaBuild, sealImage, signImage } from "../src/ota-image.ts";
+import { OtaBuild, signImage } from "../src/ota-image.ts";
 import type { HttpResponse } from "../src/virtual-net.ts";
 import { boot, count, FIRMWARE, test, waitForFirstImages } from "./helpers.ts";
 
@@ -90,8 +90,13 @@ test("rejects an image signed with another key, and erases the start of its slot
   );
 });
 
-test("rejects an image from before signing (AES encrypted)", () => {
-  const image = sealImage(build.binaryFor(NEXT, 1), Buffer.from("CHANGEME"));
+test("rejects an image with no signature trailer", () => {
+  // Whole pages, then 256 bytes that aren't a signed image's trailer (as
+  // the AES-encrypted images of boards from before signing ended)
+  const binary = build.binaryFor(NEXT, 1);
+  const padded = new Uint8Array(Math.ceil(binary.length / 256) * 256).fill(0xff);
+  padded.set(binary);
+  const image = new Uint8Array(Buffer.concat([padded, crypto.randomBytes(256)]));
   assertStillRunning(offer(image, refusing("it isn't signed")));
 });
 

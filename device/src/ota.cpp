@@ -470,7 +470,7 @@ void ota_handle_boot()
 {
     printf("Firmware version: %s\n", FIRMWARE_VERSION);
     printf("OTA: running from slot %s, %s\n", running_slot() == 0 ? "A" : "B",
-           can_install_updates() ? "A/B bootloader" : "before the A/B bootloader");
+           can_install_updates() ? "A/B bootloader" : "no A/B bootloader");
 
     booted_after_update = after_firmware_update();
 
@@ -499,9 +499,8 @@ void ota_handle_boot()
 
 static bool firmware_committed = false;
 
-// Tells the bootloader this firmware works, so it won't be rolled back (and
-// moves the board to the A/B bootloader if it isn't on it). Only writes to
-// flash when that changes something.
+// Tells the bootloader this firmware works, so it won't be rolled back. Only
+// writes to flash when that changes something.
 static void ota_commit_firmware()
 {
     if (firmware_committed)
@@ -627,10 +626,9 @@ static bool ota_check_for_update()
 
     if (!can_install_updates())
     {
-        // Moving to the A/B bootloader failed when this firmware committed;
-        // try again, and update next time
-        commit_running_firmware(FIRMWARE_VERSION);
-        printf("OTA: not on the A/B bootloader yet, not updating to %s\n", version.c_str());
+        // Only the bootloader's stub, which starts slot A: nothing would try
+        // the update (flash the bootloader's UF2 over USB)
+        printf("OTA: no A/B bootloader, not updating to %s\n", version.c_str());
         return true;
     }
 
@@ -642,8 +640,8 @@ static bool ota_check_for_update()
     if (size == 0)
     {
         discard_update();
-        // A 404: the server has no image for this slot (a single image, for
-        // boards on pico_fota_bootloader), so it's no use asking again soon
+        // A 404: the server has no image for this slot, so it's no use
+        // asking again soon
         if (download.complete && download.status_code == 404)
         {
             printf("OTA: the server has no image of %s for slot %s\n", version.c_str(), update_slot() == 0 ? "A" : "B");

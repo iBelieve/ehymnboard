@@ -3,9 +3,9 @@
 E-ink hymn board: `device/` is Raspberry Pi Pico W firmware (C++, pico-sdk,
 CMake), `web/` is the server: a Hono Worker + Durable Object + D1 + React admin,
 in production on Cloudflare Workers (`hymnboard.sonrise.io`, deployed from
-master by Workers Builds). It replaced a Flask app
-(`server/`, last at commit 02ece7f) and its device endpoints
-answer byte-for-byte as they did. `hardware/` is the KiCad design
+master by Workers Builds). The firmware hard-codes the device endpoints, so
+they keep their paths and answer byte for byte as they do now (see "web/"
+below). `hardware/` is the KiCad design
 (no CI). `web/`, `e2e/` and `device/emulator/` are one pnpm workspace,
 rooted at the repository root (see "pnpm workspace" below).
 
@@ -66,7 +66,7 @@ All checks below must pass; run them locally before committing.
 - Prettier runs once, from the root, over the whole repository:
   `pnpm run format` (or `format:check`, as CI's `repo` job runs). That covers Markdown, YAML (workflows, `.clang-tidy`) and JSON as
   well as the TypeScript. `.prettierignore` lists what's left out: generated
-  files, the submodule, vendored code and `device/.vscode/` (the Pico
+  files, vendored code and `device/.vscode/` (the Pico
   extension writes it). C++ is clang-format's and Python ruff's (`device/`)
 - Duplicate code: `pnpm run dupes` (jscpd over `device/`, `tools/`, `web/`
   and `e2e/`, config in `.jscpd.json`, zero tolerance)
@@ -89,10 +89,11 @@ All checks below must pass; run them locally before committing.
   (CI checks with `--dry-run --Werror`; clang-format is a uv dev dependency)
 - Build: configure with `-DWERROR=ON` and build; needs pico-sdk 2.3.1 and
   arm-none-eabi-gcc 15.2.Rel1 (the VS Code Pico extension installs both under
-  `~/.pico-sdk`), the `lib/pico_fota_bootloader` submodule (built only for
-  the emulator's test of moving boards off it), `uv sync` (the OTA image
-  signing uses pycryptodome from the uv env) and
-  `secrets.cmake` (copy `secrets.example.cmake`, as CI does)
+  `~/.pico-sdk`) and `uv sync` (the OTA image signing uses pycryptodome
+  from the uv env). The firmware compiles in no WiFi networks or other
+  secrets: each board keeps its own in its config (`src/device_config.h`),
+  and the emulator gives its board networks the same way. `secrets.cmake`
+  (from `secrets.example.cmake`) only names a signing key, if you sign
 - clang-tidy: `uv run clang-tidy` (a uv dev dependency), config in
   `device/.clang-tidy`, all findings are errors; runs against the build's
   `compile_commands.json` (see the workflow for the cross-compile include
@@ -108,11 +109,8 @@ All checks below must pass; run them locally before committing.
   power cuts) runs the firmware in place from slot A or B, so the firmware is
   linked twice (`ehymnboard` for A, `ehymnboard_b`) and a release is the
   bundle `ehymnboard_ota_bundle.bin`, its images signed with the release
-  key (`certs/ota-signing.pub.pem`; test builds use `certs/test/`'s), or
-  `ehymnboard_ota_bridge_bundle.bin`, sealed with the old AES key for
-  boards from before signing. The firmware also carries the
-  bootloader, to replace pico_fota_bootloader on boards still on it
-  (`src/bootloader_install.h`). See `device/README.md`
+  key (`certs/ota-signing.pub.pem`; test builds use `certs/test/`'s). See
+  `device/README.md`
 - Coverage and CRAP: `uv run gcovr --root . --filter 'src/' --object-directory build-test --exclude-throw-branches --cobertura build-test/coverage.xml --fail-under-line 90`
   then `uv run python ../tools/crap.py --coverage build-test/coverage.xml <host-tested src files>`
 - Complexity: `uv run lizard --CCN 15 --length 150 --arguments 7 --warnings_only src test`
@@ -129,9 +127,9 @@ All checks below must pass; run them locally before committing.
   `../build/ehymnboard.uf2` (or `$FIRMWARE_UF2`) in rp2040js and runs the
   scenario tests (CI splits them across jobs with `EMULATOR_SHARD=k/n`, so
   test files import `test` from `test/helpers.ts`, not `node:test`; see
-  `device/emulator/README.md`). The board talks TLS to the emulator's router, so build it
-  with `-DEHYMNBOARD_TEST_ROOT_CA=ON` (as CI does; it needs the example OTA
-  key) to trust the test CA in `certs/test/`. `certs/roots.pem` is what real
+  `device/emulator/README.md`). The board talks TLS to the emulator's router,
+  so build it with `-DEHYMNBOARD_TEST_ROOT_CA=ON` (as CI does) to trust the
+  test CA in `certs/test/`. `certs/roots.pem` is what real
   boards trust: `check-tls-roots.yml` checks the live server against it
   daily. Only erasable TypeScript syntax (no enums or parameter
   properties); import with `.ts` extensions
@@ -164,9 +162,7 @@ All checks below must pass; run them locally before committing.
   on for every board
 - Don't change the device endpoints' paths, query parameters or response
   bytes, or the `/ws` messages (`state` and its `partial` option, `ping`/`pong`,
-  `shown`, `redraw`, close codes): the firmware hard-codes them. `/firmware/image`
-  without `slot` must keep serving slot A's image (a single upload's whole
-  image): boards still on pico_fota_bootloader send no `slot`. The rasterizer
+  `shown`, `redraw`, close codes): the firmware hard-codes them. The rasterizer
   is checked bit for bit against reference screens in `test/fixtures/render/`
   (`test/render.test.ts`); regenerate them only after a deliberate rendering
   change, with

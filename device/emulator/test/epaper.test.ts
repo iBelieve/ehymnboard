@@ -161,7 +161,7 @@ test("BUSY stays high through a refresh and commands during it are faults", () =
   send(p, 0x20);
   assert.equal(p.busy, true);
   send(p, 0x12);
-  assert.match(p.faults[0], /command 0x12 sent while BUSY is high/);
+  assert.match(p.faults[0], /command 0x12 sent while the controller is busy/);
   p.run();
   assert.equal(p.busy, false);
 });
@@ -185,7 +185,7 @@ test("protocol mistakes are recorded as faults", () => {
     "master activation (0x20) before display update control 2 (0x22)",
     "0x24 wrote 81601 bytes, more than the 81600 in the RAM window",
     "0x11 (data entry mode) got more than its 1 data bytes",
-    "power cut while BUSY is high",
+    "power cut while the controller is busy",
     "SPI byte 0x12 while the panel is powered off",
   ]);
 });
@@ -215,4 +215,60 @@ test("the transcript lists commands, data and pin events", () => {
     "0x3c 05",
     "power off",
   ]);
+});
+
+test("BUSY goes high a moment after the command, though the controller is busy at once", () => {
+  const p = panel();
+  const pin: boolean[] = [];
+  p.setBusy = (busy) => pin.push(busy);
+  send(p, 0x22, 0xf7);
+  send(p, 0x20);
+  assert.deepEqual(pin, [], "BUSY still reads low straight after the command");
+  assert.equal(p.busy, true);
+  p.run();
+  assert.deepEqual(pin, [true, false]);
+  assert.equal(p.displayed.length, 1);
+});
+
+test("cutting the power before BUSY goes high ends the update with nothing drawn", () => {
+  const p = panel();
+  send(p, 0x24, ...new Uint8Array(RAM_BYTES));
+  send(p, 0x22, 0xf7);
+  send(p, 0x20);
+  p.setPower(false);
+  p.run();
+  assert.deepEqual(p.displayed, []);
+  assert.deepEqual(p.faults, ["power cut while the controller is busy"]);
+});
+
+test("a missed master activation leaves BUSY low and draws nothing", () => {
+  const p = panel();
+  const pin: boolean[] = [];
+  p.setBusy = (busy) => pin.push(busy);
+  p.missUpdates = 1;
+  refresh(p);
+  assert.deepEqual(pin, []);
+  assert.deepEqual(p.displayed, []);
+  refresh(p);
+  assert.deepEqual(pin, [true, false]);
+  assert.equal(p.displayed.length, 1);
+  assert.deepEqual(p.faults, []);
+});
+
+test("an unresponsive panel ignores everything, like one that isn't connected", () => {
+  const p = panel();
+  // Only while it's off, as the hook asks
+  p.setPower(false);
+  const pin: boolean[] = [];
+  p.setBusy = (busy) => pin.push(busy);
+  p.unresponsive = true;
+  p.setPower(true);
+  assert.equal(p.powered, false);
+  p.setReset(false);
+  p.setReset(true);
+  send(p, 0x12);
+  refresh(p);
+  assert.deepEqual(pin, []);
+  assert.deepEqual(p.displayed, []);
+  assert.deepEqual(p.faults, []);
 });

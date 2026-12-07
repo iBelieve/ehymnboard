@@ -130,6 +130,19 @@ describe("the admin's list of releases", () => {
     expect(fetched).toEqual([{ url: LIST, auth: null }]);
   });
 
+  test("names an untitled release by its tag, less releases/", async () => {
+    publish(TAG, { "notes.txt": "no firmware" });
+    publish("v1.0", { "notes.txt": "no firmware" });
+    for (const r of releases) {
+      r.name = "";
+    }
+    const res = await admin("GET", "/api/releases");
+    expect((await res.json<Release[]>()).map((r) => [r.tag, r.name])).toEqual([
+      [TAG, TAG.slice("releases/".length)],
+      ["v1.0", "v1.0"],
+    ]);
+  });
+
   test("says so when GitHub won't answer", async () => {
     listStatus = 403;
     const res = await admin("GET", "/api/releases");
@@ -251,11 +264,12 @@ describe("Install on boards", () => {
       state.storage.sql.exec("UPDATE firmware SET release_number = NULL");
     });
     expect((await install("releases/2026-12-06")).status).toBe(409);
-    // An upload from before signing (the bridge, say) offers no release
-    // number, so any release installs after it
+    // An unsigned upload offers no release number, so any release installs
+    // after it
     const form = new FormData();
-    form.set("version", "bridge-20261201");
-    form.set("image", new File([new Uint8Array(512).fill(7)], "fw.bin"));
+    form.set("version", "unsigned-20261201");
+    const unsigned = new Uint8Array(512).fill(7);
+    form.set("image", new File([bundle(unsigned, unsigned)], "fw.bin"));
     const upload = await exports.default.fetch(
       new Request(`${BASE}/firmware`, {
         method: "POST",
@@ -264,10 +278,10 @@ describe("Install on boards", () => {
       }),
     );
     expect(upload.status, await upload.clone().text()).toBe(201);
-    expect(await firmware()).toMatchObject({ release: null, signed: false });
+    expect(await firmware()).toMatchObject({ release: null });
     expect((await install("releases/2026-12-06")).status).toBe(200);
-    expect(await firmware()).toMatchObject({ version: older, signed: true });
-    // Left as the other tests expect: firmware from before signing
+    expect(await firmware()).toMatchObject({ version: older, release: "releases/2026-12-06" });
+    // Left as the other tests expect: unsigned firmware
     await exports.default.fetch(
       new Request(`${BASE}/firmware`, {
         method: "POST",

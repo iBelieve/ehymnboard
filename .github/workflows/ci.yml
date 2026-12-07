@@ -152,8 +152,6 @@ jobs:
         working-directory: device
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
 
       # Pins the Pico SDK and Arm toolchain versions.
       - uses: ./.github/actions/build-firmware
@@ -164,9 +162,8 @@ jobs:
           name: firmware
           # The A/B bootloader starts the firmware; both slots' OTA images,
           # the bundle and the version are for the emulator's and e2e's OTA
-          # tests, and pico_fota_bootloader for the emulator's test of moving
-          # off it; ehymnboard_autobahn for the Autobahn job. The ELFs are
-          # for the emulator's fast paths (device/emulator/src/fast-paths.ts).
+          # tests; ehymnboard_autobahn for the Autobahn job. The ELFs are for
+          # the emulator's fast paths (device/emulator/src/fast-paths.ts).
           path: |
             device/build/ehymnboard.uf2
             device/build/ehymnboard.elf
@@ -178,10 +175,8 @@ jobs:
             device/build/ehymnboard_ota_image.bin
             device/build/ehymnboard_b_ota_image.bin
             device/build/ehymnboard_ota_bundle.bin
-            device/build/ehymnboard_ota_bridge_bundle.bin
             device/build/firmware_version.txt
             device/build/firmware_release.txt
-            device/build/lib/pico_fota_bootloader/pico_fota_bootloader.uf2
           if-no-files-found: error
 
   # clang-tidy over the firmware, against a test build of its own: in the
@@ -194,8 +189,6 @@ jobs:
         working-directory: device
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
 
       - uses: ./.github/actions/build-firmware
 
@@ -362,8 +355,7 @@ jobs:
 
   # A release, as release.yml makes one (device/README.md, "Releases"): built
   # unsigned, then signed with a key made for this run, it passes the release
-  # check, with none of src/secrets.h's passphrases in it although the file
-  # is there.
+  # check.
   release-build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -372,16 +364,12 @@ jobs:
         working-directory: device
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
 
       # The firmware checks updates with the public half
-      - name: Make a signing key for this run, and the example secrets
+      - name: Make a signing key for this run
         run: |
           openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$RUNNER_TEMP/ota-signing.key"
           openssl pkey -in "$RUNNER_TEMP/ota-signing.key" -pubout -out certs/ota-signing.pub.pem
-          cp src/secrets.example.h src/secrets.h
-          cp secrets.example.cmake secrets.cmake
 
       - uses: ./.github/actions/build-firmware
         with:
@@ -390,12 +378,10 @@ jobs:
       - name: Sign
         run: uv run python -I cmake/ota_image.py release --key "$RUNNER_TEMP/ota-signing.key" --public-key certs/ota-signing.pub.pem build
 
-      # The example's passphrases, its AES key as the build pads it, and the
-      # test CA's name (certs/test/root.pem), in every build that trusts it
+      # The test CA's name (certs/test/root.pem), in every build that trusts it
       - name: Check the release
         run: >
           uv run python -I ../tools/check_release.py build --public-key certs/ota-signing.pub.pem
-          --forbid PASSPHRASE_1 --forbid PASSPHRASE_2 --forbid CHANGEMExxxxxxxxxxxxxxxxxxxxxxxx
           --forbid "eHymnBoard Test Root CA"
 
   python:

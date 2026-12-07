@@ -45,10 +45,9 @@ namespace boot
 constexpr uint32_t SECTOR_SIZE = 4096;
 constexpr uint32_t PAGE_SIZE = 256;
 
-// Flash layout, as offsets from the start of flash. Slots A and B are where
-// pico_fota_bootloader kept its application and download slots, so firmware
-// linked for slot A runs under either bootloader. Matches the EHB_* layout in
-// CMakeLists.txt.
+// Flash layout, as offsets from the start of flash (slots A and B are where
+// pico_fota_bootloader, which boards ran before, kept its application and
+// download slots). Matches the EHB_* layout in CMakeLists.txt.
 //
 // The first sector holds boot2 and a stub that starts the bootloader, or the
 // firmware in slot A if the bootloader isn't complete (see boot_stub.S)

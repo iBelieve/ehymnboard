@@ -20,11 +20,9 @@
  * Flash's first sector: boot2 (linked in from pico-sdk), then this stub,
  * which boot2 starts through the vector table below. It starts the A/B
  * bootloader if that is complete, which its marker says (written after the
- * rest of it), else the firmware in slot A directly. So the bootloader can be
- * (re)written behind it with no moment where nothing boots: the firmware
- * moving a board off pico_fota_bootloader writes this sector first, and only
- * then the bootloader (see bootloader_install.cpp). Offsets as in
- * boot_control.h.
+ * rest of it), else the firmware in slot A directly, which then does no
+ * updates. So the bootloader can be (re)written behind it with no moment
+ * where nothing boots. Offsets as in boot_control.h.
  */
 
     .syntax unified
