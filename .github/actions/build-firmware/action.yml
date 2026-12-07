@@ -49,9 +49,34 @@ runs:
         path: pico-sdk
         submodules: recursive
 
-    - name: Install ninja
+    - name: Install ninja and ccache
       shell: bash
-      run: sudo apt-get update && sudo apt-get install -y ninja-build
+      run: sudo apt-get update && sudo apt-get install -y ninja-build ccache
+
+    # The compiler cache from the last build of this kind (a test build or a
+    # release; each job saves its own, under the run's commit). Most of a
+    # change's 1,300 or so compiles are the Pico SDK's, lwIP's and mbedTLS's,
+    # which hardly ever change, so they come from it. Not for a published
+    # release (release.yml): what it builds is signed for real boards, so it's
+    # built from source alone, never from objects another run left in a cache
+    # (any job on master could have saved one under a key this restores).
+    - name: Compiler cache
+      if: github.event_name != 'release'
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/ccache
+        key: ccache-${{ inputs.release == 'true' && 'release' || 'test' }}-${{ env.ARM_GCC_VERSION }}-${{ env.PICO_SDK_VERSION }}-${{ github.sha }}-${{ github.job }}
+        restore-keys: |
+          ccache-${{ inputs.release == 'true' && 'release' || 'test' }}-${{ env.ARM_GCC_VERSION }}-${{ env.PICO_SDK_VERSION }}-
+
+    - name: Set up ccache
+      if: github.event_name != 'release'
+      shell: bash
+      run: |
+        echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+        echo "CCACHE_MAXSIZE=200M" >> "$GITHUB_ENV"
+        echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+        echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
 
     - uses: astral-sh/setup-uv@v10.4.2
 
@@ -85,7 +110,10 @@ runs:
     - name: Build
       shell: bash
       working-directory: device
-      run: ninja -C build
+      run: |
+        ccache --zero-stats
+        ninja -C build
+        ccache --show-stats
 
     - name: Check OTA image was built
       if: inputs.release != 'true'

@@ -26,7 +26,8 @@ while and count `emu.displays`, check this; keep them doing so.
 One GitHub Actions workflow, `.github/workflows/ci.yml`, runs every check on
 every push to master and every pull request, with no path filters, as
 parallel jobs. The test firmware is built once (the `firmware` job); the
-emulator, Autobahn and e2e jobs download it as an artifact. The `All green` job passes
+emulator (four shards), Autobahn and e2e jobs download it as an artifact
+(the `clang-tidy` job makes its own build, so as not to hold them up). The `All green` job passes
 only if every other job did and is the one required status check, so a new job needs no
 branch protection change, only a line in its `needs` (a step there fails if a
 job is missing). `check-pico-sdk.yml` is a separate weekly job, and
@@ -124,9 +125,11 @@ All checks below must pass; run them locally before committing.
   (tsc 7), `pnpm run lint` (oxlint with type-aware rules via tsrs, all
   errors) and `pnpm test`, which boots
   `../build/ehymnboard.uf2` (or `$FIRMWARE_UF2`) in rp2040js and runs the
-  scenario tests. The board talks TLS to the emulator's router, so build it
-  with `-DEHYMNBOARD_TEST_ROOT_CA=ON` (as CI does) to trust the test CA in
-  `certs/test/`. `certs/roots.pem` is what real
+  scenario tests (CI splits them across jobs with `EMULATOR_SHARD=k/n`, so
+  test files import `test` from `test/helpers.ts`, not `node:test`; see
+  `device/emulator/README.md`). The board talks TLS to the emulator's router,
+  so build it with `-DEHYMNBOARD_TEST_ROOT_CA=ON` (as CI does) to trust the
+  test CA in `certs/test/`. `certs/roots.pem` is what real
   boards trust: `check-tls-roots.yml` checks the live server against it
   daily. Only erasable TypeScript syntax (no enums or parameter
   properties); import with `.ts` extensions

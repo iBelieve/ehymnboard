@@ -20,9 +20,9 @@
 // three e-paper panels on SPI0, and flash that survives reboots. A watchdog
 // reset rebuilds the RP2040 from the same flash, like a real reboot.
 import { ConsoleLogger, GPIOPinState, LogLevel, RP2040, Simulator, USBCDC } from "rp2040js";
-import { elfSymbols } from "./elf.ts";
 import { EPaperPanel } from "./epaper.ts";
 import { type AccessPoint, FakeCYW43 } from "./fake-cyw43.ts";
+import { type FastPath, FastPaths } from "./fast-paths.ts";
 
 type SimulationClock = Simulator["clock"]; // not exported by rp2040js
 
@@ -104,11 +104,15 @@ export interface BoardOptions {
   aps: AccessPoint[];
   trace?: boolean;
   /**
-   * With the firmware's ELF, calls to cyw43_spi_transfer() are answered
-   * directly instead of bit-banging every byte through PIO and DMA, which is
-   * many times faster. Without it, the real bus driver runs.
+   * The ELFs of the code the board may run (the firmware for each slot, the
+   * bootloader), for the fast paths (fast-paths.ts): calls to the functions
+   * most of the emulated time goes to are answered directly. Among them,
+   * cyw43_spi_transfer() unless `pioBus`, instead of bit-banging every byte
+   * through PIO and DMA. Without them, all the code is emulated.
    */
-  elf?: Uint8Array;
+  elfs?: Uint8Array[];
+  /** Runs the real WiFi bus driver, through PIO and DMA, even with `elfs`. */
+  pioBus?: boolean;
   log?: (msg: string) => void;
 }
 
@@ -138,8 +142,7 @@ export class Board {
   readonly flash = new Uint8Array(16 * 1024 * 1024).fill(0xff);
   readonly romErase: number;
   readonly romProgram: number;
-  /** Address of cyw43_spi_transfer(), or 1 (never a PC) for no fast path. */
-  readonly spiTransfer: number;
+  readonly fastPaths: FastPaths;
   readonly panels: WiredPanel[];
   private readonly listeners: Listeners = {
     display: new Set(),
@@ -172,7 +175,10 @@ export class Board {
     }
     this.romErase = romFunction(opts.bootrom, "RE");
     this.romProgram = romFunction(opts.bootrom, "RP");
-    this.spiTransfer = opts.elf ? (elfSymbols(opts.elf).get("cyw43_spi_transfer") ?? 1) & ~1 : 1;
+    const spi: Record<string, FastPath> = opts.pioBus
+      ? {}
+      : { cyw43_spi_transfer: () => this.spiTransferHook() };
+    this.fastPaths = new FastPaths(opts.elfs ?? [], spi);
     // The panels outlive a Pico reboot; they lose power when its pins reset.
     this.panels = PANELS.map((pins) => {
       const panel = Object.assign(
@@ -235,6 +241,7 @@ export class Board {
       ),
     );
     mcu.flash.set(this.flash);
+    this.fastPaths.flashChanged();
     mcu.logger = new ConsoleLogger(LogLevel.Error);
 
     // rp2040js runs PIO on its own timer, far slower than the CPU; run() below
@@ -406,6 +413,7 @@ export class Board {
       this.flash.subarray(r[0], r[0] + (pc === this.romErase ? r[1] : r[2])),
       r[0],
     );
+    this.fastPaths.flashChanged();
     core.PC = core.LR & ~1;
     return true;
   }
@@ -435,6 +443,23 @@ export class Board {
     this.clock.tick(Math.max(txLength, rxLength) * GSPI_NANOS_PER_BYTE);
     r[0] = 0;
     core.PC = core.LR & ~1;
+    return true;
+  }
+
+  /** Answers a call to `pc` with its fast path, if it has one; returns whether it did. */
+  #fastPath(pc: number, end: number) {
+    const path = this.fastPaths.at(pc, this.mcu.flash);
+    return path !== undefined && path(this, end);
+  }
+
+  /** Whether the clock has an alarm to come (for the fast paths). */
+  get hasAlarm() {
+    return clockInternals(this.clock).nextAlarm !== null;
+  }
+
+  /** Whether the WiFi chip is selected, so PIO steps with the CPU (for the fast paths). */
+  get busActive() {
+    return this.chip.csActive;
   }
 
   /** Runs the board for up to `ms` of simulated time, or until stop() returns true. */
@@ -467,6 +492,8 @@ export class Board {
     const { core } = mcu;
     const cycleNanos = 1e9 / (mcu.clocks.sysFreq || 125_000_000);
     const romEnd = 0x4000;
+    const { marks } = this.fastPaths;
+    const marked = marks.length * 2;
     for (
       let i = 0;
       i < instructions && !this.pendingReboot && !this.#powerCut?.done && clock.nanos < end;
@@ -477,12 +504,16 @@ export class Board {
       const busActive = this.chip.csActive;
       let cycles;
       if (!core.waiting) {
-        if (core.PC < romEnd && this.romHook(core.PC)) {
-          continue;
-        }
-        if (core.PC === this.spiTransfer) {
-          this.spiTransferHook();
-          continue;
+        const pc = core.PC;
+        if (pc < romEnd) {
+          if (this.romHook(pc)) {
+            continue;
+          }
+        } else {
+          const offset = pc - FLASH_BASE;
+          if (offset >= 0 && offset < marked && marks[offset >>> 1] && this.#fastPath(pc, end)) {
+            continue;
+          }
         }
         cycles = core.executeInstruction();
       } else if (busActive) {

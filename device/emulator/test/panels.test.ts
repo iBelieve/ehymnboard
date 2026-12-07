@@ -17,10 +17,9 @@
  */
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import { RAM_BYTES, REFRESH_MS } from "../src/epaper.ts";
 import { testImage } from "../src/emulator.ts";
-import { assertNoPanelFaults, boot, count, waitForFirstImages } from "./helpers.ts";
+import { assertNoPanelFaults, boot, count, test, waitForFirstImages } from "./helpers.ts";
 
 // What Waveshare's own driver sends for one full update: init() then
 // display() in RaspberryPi_JetsonNano/python/lib/waveshare_epd/epd13in3k.py

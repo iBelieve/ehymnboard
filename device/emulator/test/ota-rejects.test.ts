@@ -21,11 +21,10 @@
 // run the two files side by side.)
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { test } from "node:test";
 import type { Emulator } from "../src/emulator.ts";
 import { OtaBuild, signImage } from "../src/ota-image.ts";
 import type { HttpResponse } from "../src/virtual-net.ts";
-import { boot, count, FIRMWARE, waitForFirstImages } from "./helpers.ts";
+import { boot, count, FIRMWARE, test, waitForFirstImages } from "./helpers.ts";
 
 const build = new OtaBuild(FIRMWARE);
 const NEXT = build.nextVersion("ota2");

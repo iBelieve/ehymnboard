@@ -17,8 +17,7 @@
  */
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { boot, waitForFirstImages } from "./helpers.ts";
+import { boot, test, waitForFirstImages } from "./helpers.ts";
 
 test("after losing WiFi for good it reboots, rejoins and keeps its saved ETags", () => {
   const emu = boot();

@@ -24,10 +24,9 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { test } from "node:test";
 import type { Emulator } from "../src/emulator.ts";
 import { bundle, OtaBuild, openImage } from "../src/ota-image.ts";
-import { boot, count, FIRMWARE, waitForFirstImages } from "./helpers.ts";
+import { boot, count, FIRMWARE, test, waitForFirstImages } from "./helpers.ts";
 
 const build = new OtaBuild(FIRMWARE);
 const NEXT = build.nextVersion("ota2");

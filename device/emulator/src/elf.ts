@@ -16,8 +16,17 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-// Reads function addresses from a 32-bit little-endian ELF's symbol table.
-export function elfSymbols(elf: Uint8Array): Map<string, number> {
+interface Section {
+  type: number;
+  addr: number;
+  offset: number;
+  size: number;
+  link: number;
+  entsize: number;
+}
+
+// The section headers of a 32-bit little-endian ELF.
+function elfSections(elf: Uint8Array): Section[] {
   const v = new DataView(elf.buffer, elf.byteOffset, elf.byteLength);
   if (v.getUint32(0) !== 0x7f454c46 || elf[4] !== 1 || elf[5] !== 1) {
     throw new Error("not a 32-bit little-endian ELF");
@@ -25,24 +34,44 @@ export function elfSymbols(elf: Uint8Array): Map<string, number> {
   const shoff = v.getUint32(0x20, true);
   const shentsize = v.getUint16(0x2e, true);
   const shnum = v.getUint16(0x30, true);
-  const section = (i: number) => {
+  return Array.from({ length: shnum }, (_, i) => {
     const o = shoff + i * shentsize;
     return {
       type: v.getUint32(o + 4, true),
+      addr: v.getUint32(o + 12, true),
       offset: v.getUint32(o + 16, true),
       size: v.getUint32(o + 20, true),
       link: v.getUint32(o + 24, true),
       entsize: v.getUint32(o + 36, true),
     };
-  };
+  });
+}
+
+const SHT_PROGBITS = 1;
+
+/**
+ * The `length` bytes the ELF loads at `addr` (from the section that holds
+ * them), or undefined if no section holds them all.
+ */
+export function elfBytes(elf: Uint8Array, addr: number, length: number) {
+  const section = elfSections(elf).find(
+    (s) => s.type === SHT_PROGBITS && s.addr <= addr && addr + length <= s.addr + s.size,
+  );
+  const start = section && section.offset + addr - section.addr;
+  return start === undefined ? undefined : elf.subarray(start, start + length);
+}
+
+// Reads function addresses from a 32-bit little-endian ELF's symbol table.
+export function elfSymbols(elf: Uint8Array): Map<string, number> {
+  const v = new DataView(elf.buffer, elf.byteOffset, elf.byteLength);
+  const sections = elfSections(elf);
   const SHT_SYMTAB = 2;
   const symbols = new Map<string, number>();
-  for (let i = 0; i < shnum; i++) {
-    const s = section(i);
+  for (const s of sections) {
     if (s.type !== SHT_SYMTAB) {
       continue;
     }
-    const strtab = section(s.link);
+    const strtab = sections[s.link];
     for (let o = s.offset; o < s.offset + s.size; o += s.entsize) {
       const nameOff = v.getUint32(o, true);
       const value = v.getUint32(o + 4, true);

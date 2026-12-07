@@ -22,10 +22,9 @@
 // Board.cutPowerDuring()). The download into the other slot is cut in
 // ota.test.ts.
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import type { FlashOp } from "../src/board.ts";
 import { OtaBuild } from "../src/ota-image.ts";
-import { boot, count, FIRMWARE } from "./helpers.ts";
+import { boot, count, FIRMWARE, test } from "./helpers.ts";
 
 const build = new OtaBuild(FIRMWARE);
 const NEXT = build.nextVersion("ota2");

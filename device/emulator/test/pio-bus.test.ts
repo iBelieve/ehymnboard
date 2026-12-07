@@ -16,13 +16,13 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { assertFirstImagesShown, boot } from "./helpers.ts";
+import { assertFirstImagesShown, boot, test } from "./helpers.ts";
 
 // The other tests answer cyw43_spi_transfer() directly. This one runs the
-// firmware's real gSPI driver: PIO bit-banging and DMA, clocked bit by bit.
+// firmware's real gSPI driver: PIO bit-banging and DMA, clocked bit by bit,
+// and, with no fast paths at all, every instruction of its TLS and sleeps.
 test("the real PIO bus driver joins and fetches all three screens", () => {
-  const emu = boot({ pioBus: true });
+  const emu = boot({ pioBus: true, fastPaths: false });
   emu.waitForSerial("Connected to SSID_1", 30_000);
   emu.waitForSerial("State saved to flash", 60_000);
   assertFirstImagesShown(emu);

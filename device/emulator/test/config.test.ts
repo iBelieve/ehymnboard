@@ -21,12 +21,11 @@
 // live in flash, not the build, survive reboots, and setting them never
 // touches the panels. A board with no secret makes its own at boot.
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import type { FlashOp } from "../src/board.ts";
 import type { Emulator } from "../src/emulator.ts";
 import { CONFIG_OFFSET, DEFAULT_CONFIG } from "../src/device-config.ts";
 import { OtaBuild } from "../src/ota-image.ts";
-import { boot, count, FIRMWARE, waitForFirstImages } from "./helpers.ts";
+import { boot, count, FIRMWARE, test, waitForFirstImages } from "./helpers.ts";
 
 /** The config's sector (config_store.cpp), of four 1 KB records, and SavedState's after it */
 const CONFIG = CONFIG_OFFSET;

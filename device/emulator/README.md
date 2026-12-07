@@ -20,12 +20,20 @@ pnpm install
 pnpm test                                   # uses ../build/ehymnboard.uf2
 FIRMWARE_UF2=/path/to/ehymnboard.uf2 pnpm test
 EMULATOR_VERBOSE=1 pnpm test                # print serial output and events
+EMULATOR_SHARD=2/4 pnpm test                # the second quarter of the tests
 ```
+
+CI splits the tests across jobs with `$EMULATOR_SHARD`: each file's tests go
+round the shards in turn, so every shard gets about as much of each file. A
+test file imports `test` from `test/helpers.ts` (not from `node:test`) to be
+split.
 
 `$FIRMWARE_UF2` must sit in its build directory: the A/B bootloader's UF2
 (`ehymnboard_bootloader.uf2`), `firmware_version.txt`, both slots' OTA images
 (`ehymnboard_ota_image.bin` and `ehymnboard_b_ota_image.bin`) and their
-bundle (`ehymnboard_ota_bundle.bin`) are read from beside it.
+bundle (`ehymnboard_ota_bundle.bin`) are read from beside it, and the ELFs of
+the firmware, of its slot B build (`ehymnboard_b.elf`) and of the A/B
+bootloader (`ehymnboard_bootloader.elf`), for the fast paths.
 
 An emulated board starts with WiFi networks in its config, as if set up over
 USB: `DEFAULT_CONFIG` (`src/device-config.ts`), whose `SSID_1` is the fake
@@ -42,9 +50,9 @@ pnpm run lint           # oxlint, type-aware rules via tsrs
 ```
 
 CI runs the tests against the firmware the `firmware` job builds (the
-`emulator` job in `.github/workflows/ci.yml`). The whole suite takes a few seconds:
-sleeps jump straight to the next timer alarm, so simulated time runs far
-faster than real time.
+`emulator` jobs in `.github/workflows/ci.yml`, one per shard). The whole suite
+takes minutes even with the fast paths, though sleeps jump straight to the
+next timer alarm, so simulated time runs far faster than real time.
 
 | Test file               | Covers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -150,8 +158,20 @@ The emulator's source is in `src/` and its tests are in `test/`.
   bootloader's UF2 from the same build (`ehymnboard_bootloader.uf2`) is
   flashed first (or another, with `bootloader:`), and OTA updates go through
   it just as on a board. When the firmware's `.elf` sits next to its `.uf2`, calls to
-  `cyw43_spi_transfer()` are answered directly (the fast path); otherwise, or
+  `cyw43_spi_transfer()` are answered directly (a fast path); otherwise, or
   with `pioBus: true`, PIO is stepped in lockstep with the CPU.
+- `fast-paths.ts` answers the functions most of the emulated time went to in
+  JavaScript, found by name in the ELFs beside the firmware's UF2: mbedTLS's
+  big-number multiply-accumulate and subtract, SHA-256 and ChaCha20 blocks,
+  the boot records' CRC-32, and the Pico SDK's `sleep_ms()`, `sleep_until()`
+  and `busy_wait_until()`, which move the clock on to the next alarm (taking
+  interrupts as they come) instead of setting an alarm and waiting for it.
+  Each does what the C does to the same memory and charges the cycles the
+  emulated code was measured to take, so simulated time runs as it did. A
+  fast path only takes a call whose code in flash is its ELF's, so other
+  code at the same address (another build in a slot) is emulated.
+  They make the suite several times faster; `fastPaths: false` turns them all
+  off.
 - `virtual-net.ts` is the LAN behind the AP: the router at 10.0.0.1 answers
   ARP, DHCP and DNS and serves HTTP on port 80 from a small TCP stack, and
   HTTPS on port 443, where it ends the board's TLS as Cloudflare's edge does.
@@ -172,7 +192,12 @@ The emulator's source is in `src/` and its tests are in `test/`.
   model the waveforms themselves, temperature or 4-level grey; its reset busy
   times aren't in the manual and are guesses.
 - Timing is approximate: instruction cycles are counted, but bus and flash
-  timing are not modeled, so this won't catch timing races.
+  timing are not modeled, so this won't catch timing races. The fast paths
+  charge their cycles all at once, at the end of the call, so an interrupt
+  during one comes when it returns.
+- The fast paths' functions aren't emulated, so a fault in them (or their
+  stack use) wouldn't show here: they are mbedTLS's and the Pico SDK's,
+  tested upstream, and the CRC, which the host tests check.
 - The unique board ID reads as zeros, and nothing types at the USB serial
   console.
 - rp2040js workarounds live in `board.ts`: its PIO timer, its watchdog
