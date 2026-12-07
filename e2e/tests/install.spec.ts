@@ -22,7 +22,7 @@
 // keeping their panels. A release whose signature doesn't hold is refused
 // and never offered.
 import { OtaBuild } from "../../device/emulator/src/ota-image.ts";
-import { expect, FIRMWARE, onVersion, publishRelease, screenshot, test } from "./fixtures.ts";
+import { expect, FIRMWARE, onVersion, screenshot, test } from "./fixtures.ts";
 
 const BUNDLE = "ehymnboard_ota_bundle.bin";
 const VERSION = "firmware_version.txt";
@@ -36,7 +36,6 @@ test("a release on GitHub is installed on the boards from the admin page", async
   admin,
   board,
   github,
-  request,
 }, testInfo) => {
   const page = admin.page;
   const build = new OtaBuild(FIRMWARE);
@@ -111,15 +110,6 @@ test("a release on GitHub is installed on the boards from the admin page", async
   });
   await shot("4-installed.png");
 
-  // While the boards are offered firmware from before signing (the bridge,
-  // say: a board on the A/B bootloader isn't offered a single image), the
-  // confirmation warns that a board still on such firmware can't install a
-  // release.
-  await publishRelease(request, "bridge-e2e", new Uint8Array(4096).fill(7));
-  await admin.openBoards();
-  await release("Advent 2 A+D 2026").getByRole("button", { name: "Install…" }).click();
-  await expect(releases).toContainText("install one only once every board runs the bridge");
-  await shot("5-unsigned-warning.png");
   // The server downloaded each release it was asked to install, once.
   expect(github.requests.filter((p) => p.startsWith("/download/")).toSorted()).toEqual([
     `/download/releases/2026-12-06/${BUNDLE}`,

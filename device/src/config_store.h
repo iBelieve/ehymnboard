@@ -23,7 +23,6 @@
 // neither an update nor a SavedState write touches it.
 
 #include <string>
-#include <vector>
 
 #include "device_config.h"
 
@@ -33,12 +32,11 @@ void config_load();
 // The config as last loaded or saved: empty if the board has none
 const device_config::Config &board_config();
 
-// At boot, after config_load(): gives a board with no networks of its own
-// the build's (`build_networks`), so firmware built without them keeps them,
-// and a board with no secret one of its own, made from the RP2040's random
-// numbers, to enroll with (see device_config::seeded()). Not if the config
-// is a later firmware's, which saving would drop
-void config_seed(const std::vector<device_config::Network> &build_networks);
+// At boot, after config_load(): gives a board with no secret one of its own,
+// made from the RP2040's random numbers, to enroll with the server (see
+// web/src/worker/boards.ts). Not if the config is a later firmware's, which
+// saving would drop
+void config_make_secret();
 
 // The board's secret in hex, for its socket's Authorization; empty if none
 std::string board_secret_hex();

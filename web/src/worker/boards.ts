@@ -13,13 +13,10 @@
 // admin lets a board without a secret enroll (for an hour from "Let it
 // enroll" or "Reset secret" on the Hymn Boards page), the first secret it
 // sends is taken as its own. Not before: the board ids aren't secret, and
-// anyone could claim one's secret first. Outside that hour a board without
-// a secret that sends one is treated as sending none. From then on a socket
-// with another secret is refused, and one with none is while the board's
-// socket with its secret is open (it mustn't be knocked off by one that
-// can't prove anything). Once Flagship's require-board-secret flag is on for
-// a board, a socket from it with no secret is refused, whether or not it
-// has one yet.
+// anyone could claim one's secret first. A socket from a board with a record
+// is refused unless it sends the board's secret (or, in that hour, one to
+// enroll). Only EXTRA_DEVICE_IDS without a record, which only test deploys
+// set, connect without one.
 
 /** A board's id, as the firmware sends it: the flash chip's unique id. */
 export const BOARD_ID_PATTERN = /^[0-9A-F]{16}$/;

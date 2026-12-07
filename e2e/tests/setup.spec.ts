@@ -54,8 +54,8 @@ test("a board is set up over USB from the admin page, and its panels don't chang
     restartedAt = board.emu.serial.length;
   });
   const before = await show(board);
-  // A board fresh from a build with networks took them into its config at
-  // its first boot, and made a secret of its own
+  // The emulated board starts with two networks in its config, as if set up
+  // before, and made a secret of its own at its first boot
   expect(before).toMatchObject({ secret: true, networks: ["SSID_1", "SSID_2"] });
 
   const shot = (name: string) => screenshot(page, testInfo, name);

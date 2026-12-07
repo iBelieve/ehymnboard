@@ -3,9 +3,9 @@ name: Release
 # Builds and signs the firmware for a GitHub release when it's published, and
 # attaches it (device/README.md, "Releases"): the OTA bundle to install on
 # boards from the admin, the UF2s to flash a new board over USB, the version
-# and SHA256SUMS. A release holds no secret: it's built with no WiFi networks
-# (each board keeps its own), no AES key and no test CA, and
-# tools/check_release.py checks it before it's attached.
+# and SHA256SUMS. A release holds no secret (each board keeps its WiFi
+# networks and its own secret in its config) and doesn't trust the test CA,
+# which tools/check_release.py checks before it's attached.
 #
 # The signing key (OTA_SIGNING_KEY, the release key's private half, PEM) is a
 # secret of the `release` environment, whose required reviewer approves each
@@ -85,7 +85,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: true
           persist-credentials: false
 
       - uses: ./.github/actions/build-firmware

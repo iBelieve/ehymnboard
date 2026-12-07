@@ -94,10 +94,12 @@ function romFunction(bootrom: Uint8Array, code: string) {
 export interface BoardOptions {
   firmware: Uint8Array;
   /**
-   * A UF2 flashed before the firmware, for an OTA build: the firmware is then
-   * linked after pico_fota_bootloader, which starts at the beginning of flash.
+   * A UF2 flashed before the firmware: the A/B bootloader, which starts the
+   * firmware from its slot.
    */
   bootloader?: Uint8Array;
+  /** Flash to write before the first boot, such as a config record. */
+  preload?: { offset: number; bytes: Uint8Array }[];
   bootrom: Uint8Array;
   aps: AccessPoint[];
   trace?: boolean;
@@ -165,6 +167,9 @@ export class Board {
       this.flashUF2(opts.bootloader);
     }
     this.flashUF2(opts.firmware);
+    for (const { offset, bytes } of opts.preload ?? []) {
+      this.flash.set(bytes, offset);
+    }
     this.romErase = romFunction(opts.bootrom, "RE");
     this.romProgram = romFunction(opts.bootrom, "RP");
     this.spiTransfer = opts.elf ? (elfSymbols(opts.elf).get("cyw43_spi_transfer") ?? 1) & ~1 : 1;
@@ -280,8 +285,8 @@ export class Board {
   /**
    * Plugs a USB host's CDC serial driver into the RP2040. USBCDC enumerates
    * the device once, so every time the firmware (re)enables its controller,
-   * as the app does after pico_fota_bootloader has used USB, a fresh one
-   * enumerates it again, like a host seeing the device come back.
+   * as after a reboot, a fresh one enumerates it again, like a host seeing
+   * the device come back.
    */
   attachSerial(mcu: RP2040) {
     const cdc = new USBCDC(mcu.usbCtrl);

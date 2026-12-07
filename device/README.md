@@ -6,15 +6,11 @@ See documentation at https://datasheets.raspberrypi.com/pico/raspberry-pi-pico-c
 
 Make sure you install the Raspberry Pi Pico SDK.
 
-### WiFi Configuration
-
-Copy `secrets.example.h` to `secrets.h` and replace the example config with one or more WiFi SSID and passphrase entries. A board joins these only while it has no networks of its own (see [Board config](#board-config)). A build configured with `-DEHYMNBOARD_BUILD_NETWORKS=OFF` leaves them out, and joins only the networks in each board's config.
-
 ### Board config
 
-Each board keeps its own settings in flash (`src/device_config.h`, in the sector at `0x1FE000`), so one firmware image can serve every board: up to four WiFi networks, the server's host name (the build's `EHYMNBOARD_SERVER_HOST` if none) and the board's secret. Updates and `SavedState` writes leave the sector alone, and writing it never touches the panels. A board with networks in its config joins only those; one with none joins the build's.
+Each board keeps its own settings in flash (`src/device_config.h`, in the sector at `0x1FE000`), so one firmware image can serve every board: up to four WiFi networks, the server's host name (the build's `EHYMNBOARD_SERVER_HOST` if none) and the board's secret. Updates and `SavedState` writes leave the sector alone, and writing it never touches the panels. The firmware has no WiFi networks of its own: a board joins only the ones in its config, so a new board is set up over USB before it can get online.
 
-At boot, a board with no networks in its config takes the build's (`secrets.h`), so firmware built without them later keeps them: all of them, or none if there are more than four or it won't keep one (it logs that, and joins the build's as before). A board with no secret makes one from the RP2040's random numbers (`config_seed()`). It sends its secret on its socket's upgrade, as `Authorization: Bearer <64 hex digits>`, only over TLS, and never logs it. The server takes a secret a board made only while an admin lets the board enroll (see [web/README.md](../web/README.md#boards-and-their-secrets)); "Set up a board" writes one the server made instead. A board whose config is lost (every record torn) starts again from the build's networks and a new secret, which the server refuses until an admin lets it enroll again. A board whose config is a later firmware's (one it rolled back from) leaves it as it is.
+At boot, a board with no secret makes one from the RP2040's random numbers (`config_make_secret()`). It sends its secret on its socket's upgrade, as `Authorization: Bearer <64 hex digits>`, only over TLS, and never logs it. The server takes a secret a board made only while an admin lets the board enroll (see [web/README.md](../web/README.md#boards-and-their-secrets)); "Set up a board" writes one the server made instead. A board whose config is lost (every record torn) starts again with no networks and a new secret: set it up again over USB. A board whose config is a later firmware's (one it rolled back from) leaves it as it is.
 
 They're set over USB serial (`src/config_console.h`): usually from the admin's "Set up a board" page, which also gives the board its secret (see [web/README.md](../web/README.md#boards-and-their-secrets)), or one command per line from a serial terminal (turn on its local echo: the board doesn't echo):
 
@@ -30,7 +26,7 @@ reboot
 
 Each command gets one line back, `#ok` or `#err` and why, in among the board's log. `show` never gives back a passphrase or the secret, and the log never prints one. The board takes commands while it's joining WiFi too, and a network added then is tried at its next scan, so a board that can't get online can be set up without a reboot. It won't `reboot` new firmware that's still on trial, since that would use up one of its trial boots.
 
-The sector holds four 1 KB records, written in turn into erased slots, each numbered and with its own CRC, and the newest whole one wins: a power cut while one is written leaves the one before. The sector is erased only when no erased slot is left after the newest record, so about every fourth save; a cut during that erase can leave no whole record, and the board then falls back to the build's settings. An edit that changes nothing isn't written. Later firmware may add fields to the record, but must keep these where they are, so a board rolled back to this firmware keeps its settings.
+The sector holds four 1 KB records, written in turn into erased slots, each numbered and with its own CRC, and the newest whole one wins: a power cut while one is written leaves the one before. The sector is erased only when no erased slot is left after the newest record, so about every fourth save; a cut during that erase can leave no whole record, and the board then starts with none (no networks, the build's server). An edit that changes nothing isn't written. Later firmware may add fields to the record, but must keep these where they are, so a board rolled back to this firmware keeps its settings.
 
 ### Signing
 
@@ -45,19 +41,13 @@ Copy `secrets.example.cmake` to `secrets.cmake` and set `EHYMNBOARD_OTA_SIGNING_
 
 Each image ends in a 256-byte trailer (`src/signed_image.h`) naming the slot it was linked for, its version and its release number (the commit's timestamp), signed over the whole image. A board refuses an image that isn't signed with the release key, is for the other slot, isn't the version the server offered, or is an older release than the firmware it's running, so the server can't roll it back. It doesn't download a version it refused again for six hours, unless the server offers another, so a refused release costs a few downloads a day rather than one every few minutes. An image it doesn't install (refused, unchecked, or cut off) has the start of its slot erased, as the bootloader checks only a CRC and would start it if the firmware in the other slot went bad. (A check that couldn't finish, as when mbedTLS runs out of memory, isn't a refusal: it's tried again in five minutes.)
 
-Boards from before signing (a0e76ad) install only images AES-encrypted with the key they were built with, `PFB_AES_KEY` in `secrets.cmake`. So the build also seals its signed images with that key into a bridge bundle, `ehymnboard_ota_bridge_bundle.bin`, which moves those boards to firmware that checks signatures. Keep `PFB_AES_KEY` as the boards in the field were built with.
-
-Signed images aren't encrypted, and anyone can download what the server serves. So while a build compiles `src/secrets.h`'s WiFi passphrases in (`EHYMNBOARD_BUILD_NETWORKS`, on by default), a real build makes only the sealed bridge bundle, not the plain `ehymnboard_ota_bundle.bin` (nor keeps the signed images it seals); a build with it off makes both. Release a build without the networks only to boards whose config holds theirs: one with none couldn't get online, so it would never commit the update and would go back to its old firmware after its trial boots.
-
-The server serves one bundle to every board, and the two kinds don't mix: firmware that checks signatures refuses the bridge's sealed images, and firmware from before signing fails the plain ones' SHA-256 check and downloads them again every five minutes. So keep the bridge bundle on the server until the Hymn Boards page shows every board on it, then release the plain bundle.
-
 The release number orders builds by their commit's time, so a board flashed over USB with a build of a later commit than the server's release refuses that release (and says so in its log) until a later one comes out.
 
 ### Releases
 
 Publishing a GitHub release runs `.github/workflows/release.yml`, which builds the firmware from the release's commit and attaches it to the release: `ehymnboard_ota_bundle.bin` (both slots' signed images, to upload to the server), `ehymnboard.uf2` and `ehymnboard_bootloader.uf2` (to flash a new board over USB), `firmware_version.txt` and `SHA256SUMS`. It releases only a commit on master that CI passed (`All green`; it waits for CI if it's still running), and only while the boards' roots verify the live server (`check-tls-roots.yml`). Keep the repository's immutable releases setting off: the files are attached after the release is published.
 
-A release is public, so it holds no secret. It's a release build (`-DEHYMNBOARD_RELEASE=ON`), which CMake refuses with the build's WiFi networks (`EHYMNBOARD_BUILD_NETWORKS`) or the test CA in it; it uses no AES key and makes no bridge bundle. The build job has no key: it builds the two slots' binaries unsigned, and a job of its own signs them (`cmake/ota_image.py release`, which refuses a directory without the marker a release build leaves, `ehymnboard_release_build.txt`), with only Python and pycryptodome running while the key is on disk. `tools/check_release.py` then checks the files before they're attached: both images signed with the release key for their slot, of the same version and release, and every file free of the strings it's told to look for (the test CA's name, for one). CI's `release-build` job does all this on every change, signed with a key made for the run, and checks that `src/secrets.h`'s passphrases aren't in the release although the file is there. Release a build without networks only to boards whose config holds theirs (see [Signing](#signing)).
+A release is public, and holds no secret: each board keeps its WiFi networks and its own secret in its config. It's a release build (`-DEHYMNBOARD_RELEASE=ON`), which CMake refuses with the test CA in it. The build job has no key: it builds the two slots' binaries unsigned, and a job of its own signs them (`cmake/ota_image.py release`, which refuses a directory without the marker a release build leaves, `ehymnboard_release_build.txt`), with only Python and pycryptodome running while the key is on disk. `tools/check_release.py` then checks the files before they're attached: both images signed with the release key for their slot, of the same version and release, and every file free of the strings it's told to look for (the test CA's name, for one). CI's `release-build` job does all this on every change, signed with a key made for the run.
 
 The release key's private half is the `OTA_SIGNING_KEY` secret of the repository's `release` environment, whose required reviewer approves each run before it can sign. To set it up, once:
 
@@ -67,13 +57,13 @@ The release key's private half is the `OTA_SIGNING_KEY` secret of the repository
 
 To send a release to the boards, an admin opens the admin's Hymn Boards page, which lists the newest ten releases under Releases, and clicks Install… then Install on every board on one. The server downloads its bundle and version from GitHub and checks both images' signatures with the release key's public half (the Worker's `OTA_PUBLIC_KEY`, see [web/README.md](../web/README.md#firmware-releases)) before it offers it, as an upload would be offered; it refuses a release that isn't signed for both slots, whose images aren't of its version or of one release, or whose trailers a board would refuse. It also refuses a release older than the one offered now, as the boards would (none goes back to an older release). The page shows which release the boards are offered ("Offered to the boards"); the Firmware column shows which run it. The boards install it as below, keeping their panels.
 
-Boards from before signing can't install a release: keep the bridge bundle offered until every board runs it (see [Releasing an update](#releasing-an-update)). While the boards are offered firmware that isn't signed, as the bridge's isn't, the page warns of this before it installs a release. The server can't read the release number of the bridge's sealed images, nor of whatever the boards ran before an unsigned upload, so then it can't refuse an older release: a board on the bridge refuses any release from a commit older than the bridge's own, so build the bridge from the commit of the first release you'll install, or an older one.
+The server can't read the release number of an unsigned upload's images, so after one it can't refuse an older release; the boards still refuse one, as above.
 
 A build of your own, signed on your computer, still uploads as before (see [Releasing an update](#releasing-an-update)).
 
 ### Compiling
 
-Clone with submodules (or run `git submodule update --init`), then install the Python dependencies (the build uses `pycryptodome` to sign the OTA images):
+Install the Python dependencies (the build uses `pycryptodome` to sign the OTA images):
 
 ```sh
 uv sync
@@ -134,10 +124,6 @@ The boot record (`src/boot_control.h`) says which slot runs, whether it's on tri
 
 The bootloader itself is never rewritten by an update, so nothing an update does can stop the board booting. It's kept to the first 12 KB (three sectors) of its 28 KB, so that a second copy as large can fit in the next three sectors, clear of it and of the marker's sector, if it's ever updated over the air.
 
-#### Moving off pico_fota_bootloader
-
-Boards from before the A/B bootloader run [pico_fota_bootloader](https://github.com/JZimnol/pico_fota_bootloader), which kept its application in slot A and its download slot where slot B is. They move over the air, with no USB: they download slot A's image as before (no `slot` in the request) and pico_fota_bootloader swaps it in. Once that firmware is healthy, instead of committing to pico_fota_bootloader it replaces it (`src/bootloader_install.h`): it rewrites flash's first sector with the stub, erases the boot record sectors, writes the bootloader and then its marker. A power cut after the first sector is rewritten restarts the firmware in slot A, which finishes the job; a power cut while that one sector is rewritten (about 50 ms, once per board) leaves the board needing USB. If the new firmware fails before it's healthy, pico_fota_bootloader rolls it back as before. pico_fota_bootloader's own slot swap took about 30 seconds during which a power cut could leave the board unbootable; that's gone after the move.
-
 The firmware version is the short commit hash (plus `-dirty` and a timestamp for uncommitted changes), so commit before building a release.
 
 #### One-time setup (per board, over USB)
@@ -150,7 +136,7 @@ picotool load build/ehymnboard_bootloader.uf2
 picotool load -x build/ehymnboard.uf2
 ```
 
-The first boot starts with fresh saved state, so the screens redraw once.
+The first boot starts with fresh saved state, so the screens redraw once. The board has no WiFi networks yet: set it up over USB (see [Board config](#board-config)).
 
 ### When the panels change
 
@@ -253,9 +239,8 @@ malloc or free runs.
 #### Releasing an update
 
 Install a GitHub release from the Hymn Boards page (see [Releases](#releases)). Or take the OTA bundle from a GitHub release, or build with the signing key (see [Signing](#signing)), then upload the OTA
-bundle (both slots' signed images, `ehymnboard_ota_bundle.bin`, or the bridge
-bundle, `ehymnboard_ota_bridge_bundle.bin`, while boards from before signing
-are in the field) and its version, with an admin's API key (from
+bundle (both slots' signed images, `ehymnboard_ota_bundle.bin`) and its
+version, with an admin's API key (from
 your Profile page in the admin, as an admin):
 
 ```sh
@@ -265,13 +250,13 @@ curl -H "X-Api-Key: $HYMNBOARD_API_KEY" \
   https://hymnboard.sonrise.io/firmware
 ```
 
-Every board running a different version installs it, unless its own build is of a later commit (see [Signing](#signing)): the server pushes the new version to each connected board at once. The server sends each board the image for its other slot, and slot A's to a board on pico_fota_bootloader. A single image (`ehymnboard_fota_image_encrypted.bin`, slot A's) still uploads, for a build from before the A/B bootloader; only boards on pico_fota_bootloader get it, as boards on the A/B bootloader mustn't run such firmware. A new firmware commits itself on the first `state` message it gets over its socket. Before committing it also checks that it can make an ordinary request (`/firmware/latest`): if that fails five times, half a minute apart, it gives up its trial and reboots to be rolled back. The Hymn Boards page shows each board's firmware version and any rollback.
+Every board running a different version installs it, unless its own build is of a later commit (see [Signing](#signing)): the server pushes the new version to each connected board at once. The server sends each board the image for its other slot (a request that names neither `slot=a` nor `slot=b` gets a 400), and refuses an upload that isn't a bundle of both. A new firmware commits itself on the first `state` message it gets over its socket. Before committing it also checks that it can make an ordinary request (`/firmware/latest`): if that fails five times, half a minute apart, it gives up its trial and reboots to be rolled back. The Hymn Boards page shows each board's firmware version and any rollback.
 
 Notes:
 
 - The image is signed (see [Signing](#signing)), so a corrupted, tampered or downgraded image fails the board's check. It isn't encrypted, and anyone can download it (`/firmware/image` takes no login).
-- Don't change the flash layout (`boot_control.h` and the `EHB_*` variables in `CMakeLists.txt`) or the stub without a plan for moving every board over the air, as for pico_fota_bootloader.
-- The emulator runs the whole flow on an emulated board, bootloader included (see [emulator/README.md](emulator/README.md)): `ota.test.ts` (install, commit, trial boots, rollback, the one retry, retry after an outage), `ota-rejects.test.ts` (unsigned, badly signed, wrong-slot, wrong-version, older, cut off or stalled images), `power-cuts.test.ts` (a power cut during each boot record write, and while a rollback is noted) and `migration.test.ts` (moving off pico_fota_bootloader, with a power cut during each of its flash writes). The host tests check the bootloader's decisions (`test/test_boot_control.cpp`) and the firmware's update notes (`test/test_update_notes.cpp`) through random updates with power cuts anywhere.
+- Don't change the flash layout (`boot_control.h` and the `EHB_*` variables in `CMakeLists.txt`) or the stub without a plan for moving every board over the air.
+- The emulator runs the whole flow on an emulated board, bootloader included (see [emulator/README.md](emulator/README.md)): `ota.test.ts` (install, commit, trial boots, rollback, the one retry, retry after an outage), `ota-rejects.test.ts` (unsigned, badly signed, wrong-slot, wrong-version, older, cut off or stalled images), and `power-cuts.test.ts` (a power cut during each boot record write, and while a rollback is noted). The host tests check the bootloader's decisions (`test/test_boot_control.cpp`) and the firmware's update notes (`test/test_update_notes.cpp`) through random updates with power cuts anywhere.
 
 ### TLS
 
@@ -307,8 +292,7 @@ The [emulator](emulator/README.md) ends TLS at its virtual router with
 certificates from a test CA (`certs/test/`, made by `make-test-certs.sh`).
 Firmware trusts that CA only when built with `-DEHYMNBOARD_TEST_ROOT_CA=ON`,
 which CI uses. A test build signs its OTA images with the test key in
-`certs/test/` and seals its bridge images with the example `PFB_AES_KEY` (it
-refuses any other), so real boards refuse them; but don't flash one over USB
+`certs/test/`, so real boards refuse them; but don't flash one over USB
 either (CI's `ehymnboard.uf2` artifacts are test builds): a certificate for
 the server's name under the test CA, and its private key, are in the
 repository. A test build says so on its serial output at boot.

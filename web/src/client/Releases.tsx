@@ -7,11 +7,6 @@ import { STACKED_ON_PHONES } from "./stackedTable";
 type RowProps = {
   /** The tag of the release the boards are offered, if any. */
   offered: string | null;
-  /**
-   * Whether the boards are offered firmware from before signing (the
-   * bridge, say): a board still on such firmware can't install a release.
-   */
-  unsigned: boolean;
   now: Date;
   onInstalled: () => Promise<void> | undefined;
   /** The release being installed: one at a time, so the last one picked is offered. */
@@ -99,7 +94,6 @@ const BETWEEN_RELEASES = [
 function ReleaseRow({
   release,
   offered,
-  unsigned,
   now,
   onInstalled,
   installing,
@@ -118,7 +112,6 @@ function ReleaseRow({
         setConfirming(false);
       });
   };
-  const note = confirming && unsigned;
   return (
     <tbody>
       <tr>
@@ -189,22 +182,13 @@ function ReleaseRow({
           </div>
         </td>
       </tr>
-      {(note || error) && (
+      {error && (
         <tr>
           <td colSpan={4} className="pt-0">
             {/* As wide as the row, without widening any column: in a table's
                 automatic layout a spanning cell's text resizes the columns it
-                spans, so they'd move when the warning shows */}
-            <div className="sm:w-0 sm:min-w-full">
-              {note && (
-                <div className="text-warning-content bg-warning/20 rounded px-2 py-1">
-                  The boards are offered firmware from before signed releases now (the bridge, say).
-                  A board still running firmware from before signing can't install a release, and
-                  keeps downloading it: install one only once every board runs the bridge.
-                </div>
-              )}
-              {error && <div className="text-error">{error}</div>}
-            </div>
+                spans, so they'd move when an error shows */}
+            <div className="text-error sm:w-0 sm:min-w-full">{error}</div>
           </td>
         </tr>
       )}

@@ -12,8 +12,7 @@ locally and no Wokwi account is needed.
 ## Run the scenario tests
 
 Build the firmware with `-DEHYMNBOARD_TEST_ROOT_CA=ON`, so it trusts the
-emulator's TLS server (`device/src/secrets.h` copied from `secrets.example.h`
-matches the fake AP `SSID_1`), then:
+emulator's TLS server, then:
 
 ```sh
 cd device/emulator
@@ -25,10 +24,13 @@ EMULATOR_VERBOSE=1 pnpm test                # print serial output and events
 
 `$FIRMWARE_UF2` must sit in its build directory: the A/B bootloader's UF2
 (`ehymnboard_bootloader.uf2`), `firmware_version.txt`, both slots' OTA images
-(`ehymnboard_ota_image.bin` and `ehymnboard_b_ota_image.bin`), the bridge
-bundle (`ehymnboard_ota_bridge_bundle.bin`) and, for `migration.test.ts`,
-pico_fota_bootloader's UF2 (`lib/pico_fota_bootloader/`) are read from beside
-it.
+(`ehymnboard_ota_image.bin` and `ehymnboard_b_ota_image.bin`) and their
+bundle (`ehymnboard_ota_bundle.bin`) are read from beside it.
+
+An emulated board starts with WiFi networks in its config, as if set up over
+USB: `DEFAULT_CONFIG` (`src/device-config.ts`), whose `SSID_1` is the fake
+AP's. Its `config` option gives it others, or none (`null`), as on a board
+fresh from the factory.
 
 The emulator is TypeScript that Node runs directly (type stripping, so no
 build step and only erasable syntax). Its own checks, all run in CI:
@@ -57,10 +59,10 @@ faster than real time.
 | `tls.test.ts`           | TLS to the server by name (SNI) with ECDHE, sessions resumed for downloads, an RSA certificate, a certificate for another name or from an untrusted CA refused (and recovered from), a handshake that never finishes, heap headroom                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `recovery.test.ts`      | WiFi lost for good, the 3 minute reboot without a socket, rejoin with ETags kept in flash                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `backend.test.ts`       | Requests and the WebSocket forwarded to a real server: its answers shown, 304s, Host kept, framing passed through as sent, a refused connection                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `ota.test.ts`           | OTA updates through the A/B bootloader: installed into the other slot, committed once live, kept through a power cut, the next one back into slot A; rolled back after the trial boots, tried once more if it never reached the server, then skipped; tried again after a rollback when its trial fell in an outage, or when the old firmware can't get online either; rolled back at once when it can't make requests; a power cut during a trial boot; pushed over the socket; a failed check retried within 5 minutes; hourly checks; power cut mid-download; the bridge bundle is the signed images, sealed                                                                                                                     |
+| `ota.test.ts`           | OTA updates through the A/B bootloader: installed into the other slot, committed once live, kept through a power cut, the next one back into slot A; rolled back after the trial boots, tried once more if it never reached the server, then skipped; tried again after a rollback when its trial fell in an outage, or when the old firmware can't get online either; rolled back at once when it can't make requests; a power cut during a trial boot; pushed over the socket; a failed check retried within 5 minutes; hourly checks; power cut mid-download; the bundle to upload is the build's two signed images                                                                                                              |
 | `ota-rejects.test.ts`   | OTA images refused or given up on (changed after signing, another key, unsigned, for or built for the other slot, another version, an older release, bad size, cut off, stalled, replaced) leave the board on its firmware, working; a refused image has the start of its slot erased                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `power-cuts.test.ts`    | A power cut during each boot record write of an update (the installer's, the bootloader's trial boot, the commit) leaves the board working, and on the update; a power cut while a rollback is noted neither redraws the panels nor rejects the next update                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `migration.test.ts`     | A board moves from pico_fota_bootloader to the A/B bootloader over the air once the new firmware is healthy, or is rolled back by pico_fota_bootloader if it isn't; a power cut during each of the move's flash writes (only those to flash's first sector stop the board)                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `config.test.ts`        | The board's own config, set over USB: a fresh board joins a network set over USB without a reboot and keeps it, networks added, changed and removed, the server set over USB, its secret (made at boot if none) sent on its socket, bad commands refused, flash written only for changes, a power cut while saving keeps the last config, new firmware on trial not rebooted                                                                                                                                                                                                                                                                                                                                                        |
 
 ## Run the firmware interactively
 
@@ -100,8 +102,7 @@ node src/run.ts ../build/ehymnboard.uf2 --seconds 60   # simulated seconds
   takes the binaries out of the build's signed images for both slots and
   signs them again with the test key (`device/certs/test/`) under another
   version: `imagesFor(nextVersion("ota2"))`, or `bundleFor()` for an upload;
-  `imageFor()` takes other trailer fields too, and `sealImage()` makes an
-  image in the old AES format.
+  `imageFor()` takes other trailer fields too.
 - `board.cutPowerDuring(n, filter)` cuts the power part way through the nth
   flash erase or program `filter` picks, and powers the board back on.
 - `backend: "http://host:port"` (an option) sends the board's requests to a

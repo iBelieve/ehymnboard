@@ -9,7 +9,7 @@ import {
   pingHealthcheck,
 } from "./boards";
 
-import { FIRMWARE_VERSION_PATTERN, slotImage, uploadError } from "./firmware";
+import { FIRMWARE_VERSION_PATTERN, parseSlot, slotImage, uploadError } from "./firmware";
 import { fetchRelease, listReleases } from "./releases";
 import { STUCK_ETAG_DOWNLOADS } from "./hymn-board";
 import * as accounts from "./accounts";
@@ -265,11 +265,15 @@ app.get("/firmware/latest", async (c) => {
   return c.text(info.version);
 });
 
-// Boards check the image's signature (or, before signed images, decrypt it
-// with their AES key), so it's safe to serve publicly. `slot` is the A/B bootloader's slot the board installs into (see
-// firmware.ts).
+// Boards check the image's signature, so it's safe to serve publicly. `slot`
+// is the A/B bootloader's slot the board installs into (see firmware.ts).
 app.get("/firmware/image", async (c) => {
   const deviceId = c.req.query("device_id");
+  const slot = parseSlot(c.req.query("slot"));
+  if (slot === null) {
+    console.log(`Refused a firmware download that named no slot: ${deviceId ?? "no device_id"}`);
+    return c.text("Expected slot=a or slot=b\n", 400);
+  }
   const { firmware, board: device } = await board(c.env).getFirmwareImage(deviceId);
 
   if (!firmware) {
@@ -279,7 +283,6 @@ app.get("/firmware/image", async (c) => {
   if (c.req.query("target_version") !== firmware.version) {
     return c.body(null, 409);
   }
-  const slot = c.req.query("slot");
   const image = slotImage(new Uint8Array(firmware.image), slot);
   if (!image) {
     return c.body(null, 404);
@@ -505,9 +508,8 @@ function field(body: unknown, key: string): unknown {
   return entries.find(([name]) => name === key)?.[1];
 }
 
-// Upload the OTA bundle (build/ehymnboard_ota_bundle.bin, or a single image
-// from a build before the A/B bootloader; see firmware.ts) and its version
-// (build/firmware_version.txt). Every board running a different version
+// Upload the OTA bundle (build/ehymnboard_ota_bundle.bin; see firmware.ts)
+// and its version (build/firmware_version.txt). Every board running a different version
 // installs it.
 app.post("/firmware", requireAdmin, async (c) => {
   const form = await c.req.parseBody();

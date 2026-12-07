@@ -20,7 +20,7 @@
 // server, and prints the firmware's serial output and emulator events.
 //
 // Usage: node src/run.ts <firmware.uf2> [--seconds <simulated seconds>]
-//          [--bootloader <pico_fota_bootloader.uf2>] [--trace]
+//          [--bootloader <bootloader.uf2>] [--trace]
 import { parseArgs } from "node:util";
 import { Emulator } from "./emulator.ts";
 

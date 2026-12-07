@@ -589,7 +589,7 @@ int main()
 
     // Before anything talks to the server or takes a console command
     config_load();
-    config_seed(build_networks());
+    config_make_secret();
 
     if (!flash_saved_state->is_valid())
     {

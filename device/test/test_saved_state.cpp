@@ -109,8 +109,8 @@ static SavedState with_ota(SavedState state, const std::string &attempted, const
 
 RC_GTEST_PROP(SavedState, ScreenUpdateCarriesOverOlderFirmwaresOtaNotes, ())
 {
-    // pico_fota_bootloader may roll this firmware back, and the older one
-    // reads them to reject it
+    // Firmware from before the A/B bootloader kept them; they stay as they
+    // were
     const auto version = [] {
         return rc::gen::container<std::string>(*rc::gen::inRange<std::size_t>(0, OTA_VERSION_SIZE),
                                                rc::gen::inRange('0', 'z'));

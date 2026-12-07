@@ -19,25 +19,25 @@
 // The board's own settings (device/src/device_config.h), set over USB serial
 // as the admin's "Set up a board" page does: its WiFi networks and its server
 // live in flash, not the build, survive reboots, and setting them never
-// touches the panels. A board with none takes the build's networks at boot,
-// and one with no secret makes its own.
+// touches the panels. A board with no secret makes its own at boot.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { FlashOp } from "../src/board.ts";
 import type { Emulator } from "../src/emulator.ts";
+import { CONFIG_OFFSET, DEFAULT_CONFIG } from "../src/device-config.ts";
 import { OtaBuild } from "../src/ota-image.ts";
 import { boot, count, FIRMWARE, waitForFirstImages } from "./helpers.ts";
 
 /** The config's sector (config_store.cpp), of four 1 KB records, and SavedState's after it */
-const CONFIG = 0x1fe000;
+const CONFIG = CONFIG_OFFSET;
 const RECORD = 0x400;
 const SAVED_STATE = 0x1ff000;
 const SECTOR_SIZE = 0x1000;
 const isConfigWrite = (op: FlashOp) => op.offset >= CONFIG && op.offset < CONFIG + SECTOR_SIZE;
 
-/** The build's networks (secrets.example.h), which a board takes at its first boot */
-const BUILD_NETWORKS = ["SSID_1", "SSID_2"];
-/** A network the build doesn't know */
+/** The networks an emulated board has in its config unless a test says otherwise */
+const DEFAULT_NETWORKS = DEFAULT_CONFIG.networks.map((network) => network.ssid);
+/** A network it doesn't have */
 const CHURCH = { ssid: "St. Paul's WiFi", password: 'a "quoted" passphrase' };
 
 /** Types a command; returns the board's #ok/#err reply to it. */
@@ -93,10 +93,10 @@ function reboot(emu: Emulator) {
   return at;
 }
 
-test("joins a network set over USB, with no reboot, and keeps it across reboots", () => {
-  const emu = boot({ aps: [{ ...CHURCH, rssi: -50 }] });
+test("a fresh board joins a network set over USB, with no reboot, and keeps it across reboots", () => {
+  // Nothing in its config: no network to join until it's given one
+  const emu = boot({ config: null, aps: [{ ...CHURCH, rssi: -50 }] });
   emu.waitForSerial("Config: none in flash", 10_000);
-  emu.waitForSerial("Config: took the build's 2 network(s)", 1_000);
   emu.waitForSerial("Config: made a secret", 1_000);
   emu.waitForSerial("No known SSIDs found", 15_000);
   assert.deepEqual(show(emu), {
@@ -104,7 +104,7 @@ test("joins a network set over USB, with no reboot, and keeps it across reboots"
     firmware: show(emu).firmware,
     server: "hymnboard.sonrise.io",
     nextServer: "hymnboard.sonrise.io",
-    networks: BUILD_NETWORKS,
+    networks: [],
     secret: true,
   });
 
@@ -117,12 +117,12 @@ test("joins a network set over USB, with no reboot, and keeps it across reboots"
   emu.waitForSerial(`Connected to ${CHURCH.ssid}`, 60_000, at);
   waitForFirstImages(emu);
   assert.equal(emu.displays.length, 3);
-  assert.deepEqual(show(emu).networks, [...BUILD_NETWORKS, CHURCH.ssid]);
+  assert.deepEqual(show(emu).networks, [CHURCH.ssid]);
 
   // A reboot keeps the network, and the panels keep what they show
   const before = savedState(emu);
   const rebooted = reboot(emu);
-  emu.waitForSerial("Config: 3 network(s), server default, has a secret", 10_000, rebooted);
+  emu.waitForSerial("Config: 1 network(s), server default, has a secret", 10_000, rebooted);
   assert.ok(!emu.serial.slice(rebooted).includes("Config: made"), "nothing more to take");
   emu.waitForSerial(`Connected to ${CHURCH.ssid}`, 30_000, rebooted);
   emu.waitForSerial("WS: live", 60_000, rebooted);
@@ -140,7 +140,7 @@ test("joins a network set over USB, with no reboot, and keeps it across reboots"
   assert.ok(!emu.serial.includes("quoted"), "the passphrase isn't logged");
 });
 
-test("prefers the config's networks to the build's, and adds, changes and removes them", () => {
+test("adds, changes and removes networks, and joins only the config's", () => {
   const emu = boot({
     aps: [
       { ssid: "SSID_1", password: "PASSPHRASE_1", rssi: -30 },
@@ -148,11 +148,11 @@ test("prefers the config's networks to the build's, and adds, changes and remove
     ],
   });
   waitForFirstImages(emu);
-  assert.equal(count(emu, "Connected to SSID_1"), 1, "the build's networks, taken into its config");
+  assert.equal(count(emu, "Connected to SSID_1"), 1);
 
   // A wrong passphrase first, then `wifi add` again changes it
   assert.equal(command(emu, `wifi add "${CHURCH.ssid}" wrong-passphrase`), "#ok");
-  for (const ssid of BUILD_NETWORKS) {
+  for (const ssid of DEFAULT_NETWORKS) {
     assert.equal(command(emu, `wifi remove ${ssid}`), "#ok");
   }
   let at = reboot(emu);
@@ -248,8 +248,8 @@ test("takes a secret, refuses bad commands, and writes flash only for changes", 
   assert.equal(command(emu, `secret ${secret}`), "#ok", "the same again");
   assert.deepEqual(
     ops.filter((op) => op.offset >= CONFIG && op.offset < CONFIG + 2 * SECTOR_SIZE),
-    [{ kind: "program", offset: CONFIG + RECORD, length: RECORD }],
-    "the config's next slot (the first holds what it took at boot), once, and never SavedState's",
+    [{ kind: "program", offset: CONFIG + 2 * RECORD, length: RECORD }],
+    "the config's next slot (the first holds its config, the second the secret it made at boot), once, and never SavedState's",
   );
   assert.equal(emu.displays.length, 3);
 });
@@ -287,7 +287,8 @@ test("sends the secret it made on its socket, over TLS, and the one set over USB
 });
 
 test("a power cut while saving keeps the last config", () => {
-  const emu = boot();
+  // With a secret, so its first boot saves nothing
+  const emu = boot({ config: { ...DEFAULT_CONFIG, secret: "ab".repeat(32) } });
   waitForFirstImages(emu);
   const ops = flashOps(emu);
   assert.equal(command(emu, "server preview.example.test"), "#ok");
@@ -309,7 +310,7 @@ test("a power cut while saving keeps the last config", () => {
   ]) {
     assert.equal(command(emu, line), "#ok", line);
   }
-  // (The first slot holds what the board took at its first boot)
+  // (The first slot holds the config it started with)
   assert.deepEqual(
     ops.filter(isConfigWrite).map((op) => [op.kind, op.offset - CONFIG]),
     [
@@ -336,7 +337,7 @@ test("a power cut while saving keeps the last config", () => {
   emu.waitForSerial("Config: 3 network(s), server b.example.test", 10_000, at);
 });
 
-test("with no whole config in flash, starts again from the build's settings", () => {
+test("with no whole config in flash, starts with none, and is set up again over USB", () => {
   const emu = boot();
   waitForFirstImages(emu);
   assert.equal(command(emu, "wifi add Hall password2"), "#ok");
@@ -346,16 +347,21 @@ test("with no whole config in flash, starts again from the build's settings", ()
     emu.board.flash[CONFIG + slot * RECORD + 100] ^= 0xff;
   }
   emu.powerCycle();
-  const at = emu.serial.length;
-  emu.waitForSerial("Config: none in flash, using the build's", 10_000, at);
+  let at = emu.serial.length;
+  emu.waitForSerial("Config: none in flash", 10_000, at);
   // A secret of its own again: an admin lets it enroll that one
   emu.waitForSerial("Config: made a secret", 1_000, at);
-  emu.waitForSerial("Connected to SSID_1", 30_000, at);
-  emu.waitForSerial("WS: live", 60_000, at);
+  emu.waitForSerial("No known SSIDs found", 30_000, at);
   const shown = show(emu);
   assert.equal(shown.server, "hymnboard.sonrise.io");
-  assert.deepEqual(shown.networks, BUILD_NETWORKS);
+  assert.deepEqual(shown.networks, []);
   assert.equal(shown.secret, true);
+
+  at = emu.serial.length;
+  assert.equal(command(emu, "wifi add SSID_1 PASSPHRASE_1"), "#ok");
+  emu.waitForSerial("Connected to SSID_1", 60_000, at);
+  emu.waitForSerial("WS: live", 60_000, at);
+  emu.run(30_000);
   assert.equal(emu.displays.length, 3, "no panel redrew");
 });
 

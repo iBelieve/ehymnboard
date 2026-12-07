@@ -13,7 +13,6 @@
     "**/pnpm-lock.yaml",
     "**/static/**",
     "**/*.svg",
-    "device/lib/**",
     "web/dist/**",
     "**/.wrangler/**",
     "web/test/fixtures/**",
