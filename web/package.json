@@ -12,17 +12,17 @@
     "lint": "oxlint"
   },
   "dependencies": {
-    "@better-auth/api-key": "^1.7.29",
-    "better-auth": "^1.7.29",
+    "@better-auth/api-key": "^1.7.30",
+    "better-auth": "^1.7.30",
     "hono": "^4.13.23",
-    "opentype.js": "^2.0.0",
+    "opentype.js": "^2.0.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.72.1",
-    "@cloudflare/vitest-plugin": "^1.10.3",
-    "@cloudflare/workers-types": "^5.20261202.1",
+    "@cloudflare/vitest-plugin": "^1.11.3",
+    "@cloudflare/workers-types": "^5.20261209.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "catalog:",
     "@types/opentype.js": "^1.3.10",
@@ -35,8 +35,8 @@
     "tailwindcss": "^4.3.5",
     "tsrs": "catalog:",
     "typescript": "catalog:",
-    "vite": "^8.4.1",
+    "vite": "^8.4.2",
     "vitest": "^5.1.2",
-    "wrangler": "^4.171.0"
+    "wrangler": "^4.173.1"
   }
 }
