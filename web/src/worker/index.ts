@@ -167,7 +167,7 @@ app.get("/images/:id{[0-9]+}", async (c) => {
     ping(
       c,
       device,
-      "/failure",
+      "/fail",
       `Board isn't keeping its ETag: downloaded image ${id} ${STUCK_ETAG_DOWNLOADS} times in a row`,
     );
   }
@@ -219,7 +219,7 @@ app.get("/device_booted", async (c) => {
   const { name } = device;
   // Without the board's record (the update failed) there's no check to ping,
   // rather than a warning that the record has none
-  const report = (path: "/log" | "/failure", data: string) => {
+  const report = (path: "/log" | "/fail", data: string) => {
     if (failure === undefined) {
       ping(c, device, path, data);
     }
@@ -230,12 +230,12 @@ app.get("/device_booted", async (c) => {
     report("/log", `Installed firmware ${otaVersion}`);
   } else if (otaStatus === "rolled_back") {
     console.log(`Device rolled back firmware ${otaVersion}: ${name} (${device_id})`);
-    report("/failure", `Firmware ${otaVersion} failed and was rolled back`);
+    report("/fail", `Firmware ${otaVersion} failed and was rolled back`);
   } else if (watchdogCausedReboot) {
     // Installing an update (and the reboot that triggers a rollback) reboots
     // through the watchdog, which the OTA status above already reports.
     console.log(`Device reboot caused by watchdog: ${name} (${device_id})`);
-    report("/failure", "Watchdog caused reboot");
+    report("/fail", "Watchdog caused reboot");
   } else {
     console.log(`Device booted: ${name} (${device_id})`);
     report("/log", "Device booted");

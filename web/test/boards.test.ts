@@ -388,6 +388,10 @@ describe("editing a board", () => {
       { healthcheck_url: "https://hc-ping.com/check?x=1" },
       { healthcheck_url: "https://hc-ping.com/check#x" },
       { healthcheck_url: "https://hc-ping.com/check?" },
+      { healthcheck_url: "https://hc-ping.com/check/fail" },
+      { healthcheck_url: "https://hc-ping.com/check/log" },
+      { healthcheck_url: "https://hc-ping.com/check/start" },
+      { healthcheck_url: "https://hc-ping.com/check/1" },
       { healthcheck_url: 1 },
     ]) {
       expect((await admin("PATCH", `/api/boards/${RIGHT}`, body)).status).toBe(400);

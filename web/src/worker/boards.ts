@@ -82,7 +82,9 @@ export function sameHash(a: string, b: string): boolean {
 
 /**
  * A healthchecks.io ping URL, or why it isn't one: https, with nothing after
- * its path, which pings add /log or /failure to.
+ * its path, which pings add /log or /fail to. A check's URL with a signal
+ * already on it (/fail, /log, /start or an exit status) would turn every
+ * ping into that signal, or into a URL healthchecks.io refuses.
  */
 export function healthcheckUrlError(url: string): string | undefined {
   let parsed: URL;
@@ -96,6 +98,9 @@ export function healthcheckUrlError(url: string): string | undefined {
   }
   if (parsed.search !== "" || parsed.hash !== "" || url.includes("?") || url.includes("#")) {
     return "A healthcheck URL has no query or fragment";
+  }
+  if (/\/(?:fail|log|start|\d{1,3})$/.test(parsed.pathname)) {
+    return "A healthcheck URL is the check's own, without /fail, /log, /start or an exit status";
   }
   return parsed.pathname.endsWith("/") ? "A healthcheck URL doesn't end in /" : undefined;
 }
@@ -119,11 +124,11 @@ export function healthchecksOn(env: { HEALTHCHECKS?: string }): boolean {
 
 /**
  * Pings a board's healthchecks.io check, `url` from its record. path is ""
- * (success), "/log" or "/failure". Failures are logged, never thrown.
+ * (success), "/log" or "/fail". Failures are logged, never thrown.
  */
 export async function pingHealthcheck(
   board: { id: string; healthcheck_url: string | null } | undefined,
-  path: "" | "/log" | "/failure",
+  path: "" | "/log" | "/fail",
   data: string,
 ): Promise<void> {
   if (!board?.healthcheck_url) {
@@ -137,9 +142,13 @@ export async function pingHealthcheck(
       signal: AbortSignal.timeout(HEALTHCHECK_TIMEOUT_MS),
     });
     if (!res.ok) {
-      console.log(`Warning: Healthcheck ping for ${board.id} answered ${res.status}`);
+      console.log(
+        `Warning: Healthcheck ping ${path || "(success)"} for ${board.id} answered ${res.status}`,
+      );
     }
-  } catch {
-    console.log(`Warning: Healthcheck ping failed for ${board.id}`);
+  } catch (error) {
+    console.log(
+      `Warning: Healthcheck ping ${path || "(success)"} failed for ${board.id}: ${String(error)}`,
+    );
   }
 }
