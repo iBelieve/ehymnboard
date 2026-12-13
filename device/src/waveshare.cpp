@@ -221,7 +221,7 @@ bool Waveshare13K::prepareUpdate()
     return !partial || loadPartialWaveform();
 }
 
-bool Waveshare13K::startUpdate()
+bool Waveshare13K::startUpdate(const std::function<void()> &meanwhile)
 {
     printf("[%d] -> Turning on display%s...\n", id, partial ? " (partial)" : "");
     // Display Update Control
@@ -229,7 +229,7 @@ bool Waveshare13K::startUpdate()
     sendData(partial ? PARTIAL_UPDATE : FULL_UPDATE);
     // Activate Display Update Sequence
     sendCommand(0x20);
-    if (!waitForBusy())
+    if (!waitForBusy(meanwhile))
     {
         printf("[%d] --> BUSY never went high: the panel didn't start the update\n", id);
         return false;
@@ -330,8 +330,9 @@ bool Waveshare13K::waitWhileBusy(uint32_t timeout_ms)
 }
 
 // Waits up to BUSY_RISE_TIMEOUT_MS for BUSY to go high after a command that
-// keeps the panel busy. False if it didn't.
-bool Waveshare13K::waitForBusy()
+// keeps the panel busy, calling `meanwhile` (if any) between looks. False if
+// it didn't.
+bool Waveshare13K::waitForBusy(const std::function<void()> &meanwhile)
 {
     const auto commanded = now_ms();
     while (!busy.isHigh())
@@ -339,6 +340,10 @@ bool Waveshare13K::waitForBusy()
         if (now_ms() - commanded >= BUSY_RISE_TIMEOUT_MS)
         {
             return false;
+        }
+        if (meanwhile)
+        {
+            meanwhile();
         }
         sleep_ms(1);
     }

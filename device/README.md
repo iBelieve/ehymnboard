@@ -209,7 +209,9 @@ them as in Waveshare's driver, because that step turns on the controller's
 analog circuits, which shouldn't stay on while the board downloads the other
 images. Every panel's waveform is loaded before any update starts: loading
 one keeps its panel busy for a moment, which would otherwise keep the board
-from seeing at once an update that ended too soon to have drawn. A screen
+from seeing at once an update that ended too soon to have drawn. For the
+same reason, while it waits for a panel's BUSY to go high after starting its
+update, it keeps watching the BUSY pins of the panels already updating. A screen
 whose download fails doesn't hold up the others: they're drawn, and it's
 retried 15 seconds later.
 
@@ -224,12 +226,15 @@ moment after the update's command, and a panel that isn't connected never
 does, so the board waits up to 100 ms for BUSY to go high before waiting for it to
 go low. After BUSY goes low it waits 20 ms more before the next command or cutting
 the panel's power, as Waveshare's drivers do. A panel that didn't draw (BUSY never went high, or went low far too
-soon) is downloaded and drawn again at once with a full update, in the next
-round (all full updates, which holds only that panel unless the lines changed
-again meanwhile). If that fails too, what the panel shows is unknown (it may
-show neither image): the board reports that screen as never drawn (`-` in
-`shown`), so its next update is a full one, and doesn't try again until the
-server wants another image for that screen (its lines change) or asks for the
+soon) may show neither image, so what it shows is unknown: from then on the
+board reports that screen as never drawn (`-` in `shown`, and in flash), so
+its next update is a full one, and it's downloaded and drawn again at once,
+in the next round (all full updates, which holds only that panel unless the
+lines changed again meanwhile; if another screen's download failed, that round
+waits the 15 seconds too). If the lines change to another image for it before
+then, that image gets two goes of its own. If the second go fails too, the
+board doesn't try again
+until the server wants another image for that screen (its lines change) or asks for the
 nightly redraw. It saves the screen as given up on that image (`!` and the
 start of its ETag, where the ETag goes), so a reconnect, a firmware upload or
 a reboot doesn't try it again either, and the other screens' changes don't
