@@ -443,7 +443,8 @@ app.put("/api/lines", requireViewer, async (c) => {
   return c.json(await getState(c.env));
 });
 
-// The bits currently stored for a screen, exactly as a board downloads them.
+// The bits currently stored for a screen, exactly as a board downloads them
+// without `packed=1`.
 app.get("/api/screens/:id{[0-9]+}", requireViewer, async (c) => {
   const id = Number(c.req.param("id"));
   if (id < 1 || id > SCREEN_COUNT) {

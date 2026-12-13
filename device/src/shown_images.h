@@ -73,6 +73,10 @@ class ShownImages
 {
   public:
     ShownImages();
+    // A copy's buffer wouldn't have BUDGET_BYTES reserved, so keeping an
+    // image could allocate
+    ShownImages(const ShownImages &) = delete;
+    ShownImages &operator=(const ShownImages &) = delete;
 
     // All three packed images together stay under this. With the download
     // buffer (MAX_PACKED_IMAGE_BYTES), it's less than the 81,600-byte image

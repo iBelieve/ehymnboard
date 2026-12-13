@@ -5,8 +5,6 @@ import { BOARD_MAX_PACKED_BYTES, packPixelRuns } from "../src/shared/pixel-runs"
 import { renderScreen } from "../src/shared/render";
 import { SCREEN_BYTES } from "../src/shared/screen";
 
-// The most a board takes an image packed (MAX_PACKED_IMAGE_BYTES in
-// device/src/fetch_image.h)
 /** A line whose screen, on both of its lines, packs to more than a board takes. */
 const TOO_INTRICATE = "\u2044\u0328\u030a\u2044".repeat(20);
 

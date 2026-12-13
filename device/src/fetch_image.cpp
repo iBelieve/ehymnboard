@@ -71,13 +71,16 @@ static err_t on_headers_received(httpc_state_t *connection, void *arg, struct pb
     FetchImageHttpRequest *req = (FetchImageHttpRequest *)arg;
     // Here rather than on the body, which a 304 doesn't have
     tls_remember_httpc_session(connection, arg, hdr, hdr_len, content_len);
-    req->content_length = content_len;
 
     // The headers can span several pbufs (and the last can hold the start of
     // the body), so copy exactly the header block out before parsing it.
     std::string headers(hdr_len, '\0');
     headers.resize(pbuf_copy_partial(hdr, headers.data(), hdr_len, 0));
 
+    // lwIP's `content_len` only counts a header spelled exactly
+    // "Content-Length: " (as in ota.cpp), so read it from the headers here
+    const auto length = find_content_length(headers);
+    req->content_length = length ? *length : NO_CONTENT_LENGTH;
     req->new_etag = find_etag(headers);
 
     if (req->new_etag.empty())
@@ -213,7 +216,7 @@ FetchImageResult fetch_image(int image, std::string &etag, bool redraw)
     {
         if (download.size() != image_bytes_received)
         {
-            printf("Image rejected: %u bytes received, without a Content-Length of at most %u\n",
+            printf("Image rejected: %u bytes received, not matching a Content-Length of at most %u\n",
                    (unsigned)image_bytes_received, (unsigned)MAX_PACKED_IMAGE_BYTES);
             return FetchImageResult::ERROR;
         }
