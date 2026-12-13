@@ -154,6 +154,8 @@ export class EPaperPanel {
   onDisplay: (display: PanelDisplay) => void = () => {};
   /** Test hook: when true, BUSY never drops after it goes high. */
   stuckBusy = false;
+  /** Test hook: when true, BUSY never drops once a display update starts. */
+  stuckInUpdate = false;
   /**
    * Test hook: when true, the panel acts as if it weren't connected: it
    * ignores every pin and byte, and BUSY reads low. Change it only while the
@@ -173,6 +175,8 @@ export class EPaperPanel {
   powered = false;
   inReset = false;
   busy = false;
+  /** Busy for good, as a test hook made it: cutting the power then isn't a fault. */
+  hung = false;
   generation = 0; // bumped on power-off and reset, so stale timers do nothing
   ram = new Uint8Array(RAM_BYTES);
   red = new Uint8Array(RAM_BYTES);
@@ -202,13 +206,14 @@ export class EPaperPanel {
       return;
     }
     this.finishCommand();
-    if (!on && this.busy && !this.stuckBusy) {
+    if (!on && this.busy && !this.stuckBusy && !this.hung) {
       this.fault("power cut while the controller is busy");
     }
     this.powered = on;
     this.transcript.push(on ? "power on" : "power off");
     this.generation++;
     this.busy = false;
+    this.hung = false;
     this.setBusy(false);
     if (on) {
       this.ram.fill(POWER_ON_RAM);
@@ -234,13 +239,14 @@ export class EPaperPanel {
     }
     this.transcript.push("hardware reset");
     this.generation++;
+    this.hung = false;
     this.regs = porRegisters();
     this.deepSleep = false;
     this.busyFor(RESET_BUSY_MS);
   }
 
   /** Busy for `ms` from when BUSY goes high, `busyRiseMs` from now. */
-  busyFor(ms: number, then = () => {}) {
+  busyFor(ms: number, then = () => {}, stuck = this.stuckBusy) {
     const generation = this.generation;
     this.busy = true;
     this.after(this.busyRiseMs, () => {
@@ -248,7 +254,8 @@ export class EPaperPanel {
         this.setBusy(true);
       }
     });
-    if (this.stuckBusy) {
+    if (stuck) {
+      this.hung = true;
       return;
     }
     this.after(this.busyRiseMs + ms, () => {
@@ -485,17 +492,23 @@ export class EPaperPanel {
     const image = Uint8Array.from(this.ram);
     const old = Uint8Array.from(this.red);
     const rows = Math.min(this.regs.gates, HEIGHT) * ROW_BYTES;
-    this.busyFor(partial ? Math.min(PARTIAL_REFRESH_MS, this.refreshMs) : this.refreshMs, () => {
-      if (partial) {
-        for (let i = 0; i < rows; i++) {
-          const changed = (image[i] ?? 0) ^ (old[i] ?? 0);
-          this.shown[i] = ((this.shown[i] ?? 0) & ~changed) | ((image[i] ?? 0) & changed);
+    const ms = partial ? Math.min(PARTIAL_REFRESH_MS, this.refreshMs) : this.refreshMs;
+    const stuck = this.stuckBusy || this.stuckInUpdate;
+    this.busyFor(
+      ms,
+      () => {
+        if (partial) {
+          for (let i = 0; i < rows; i++) {
+            const changed = (image[i] ?? 0) ^ (old[i] ?? 0);
+            this.shown[i] = ((this.shown[i] ?? 0) & ~changed) | ((image[i] ?? 0) & changed);
+          }
+        } else {
+          this.shown.set(image.subarray(0, rows));
         }
-      } else {
-        this.shown.set(image.subarray(0, rows));
-      }
-      this.refreshes++;
-      this.onDisplay({ image: Uint8Array.from(this.shown), updateControl: control });
-    });
+        this.refreshes++;
+        this.onDisplay({ image: Uint8Array.from(this.shown), updateControl: control });
+      },
+      stuck,
+    );
   }
 }

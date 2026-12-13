@@ -69,9 +69,15 @@ class ShownImages
     // PARTIALS_BEFORE_FULL partial updates in a row
     const std::vector<uint8_t> *for_partial(std::size_t screen) const;
 
-    // `screen` now shows `image` (`size` bytes), after a partial update or a
-    // full one. Keeps it packed if it fits the budget beside the others.
-    void drawn(std::size_t screen, const uint8_t *image, std::size_t size, bool partial);
+    // `screen`'s panel has `image` (`size` bytes) loaded, to show next: its
+    // old image isn't needed any more (the panel has it too). Keeps the new
+    // one packed if it fits the budget beside the others. If the update then
+    // fails, forget(screen).
+    void loaded(std::size_t screen, const uint8_t *image, std::size_t size);
+
+    // `screen` drew the image it had loaded, with a partial update or a full
+    // one: counts toward its next full update
+    void drawn(std::size_t screen, bool partial);
 
     // Forgets every panel's image, freeing their memory: partial refresh was
     // turned off, so the next update of each is a full one
