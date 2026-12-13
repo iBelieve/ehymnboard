@@ -173,8 +173,7 @@ Decision decide(const std::optional<Record> &newest, const std::array<bool, 2> &
 {
     if (!newest)
     {
-        // Fresh from USB or from pico_fota_bootloader: slot A, as that
-        // bootloader would have started
+        // Fresh from USB: slot A
         return {image_ok[SLOT_A] || !image_ok[SLOT_B] ? SLOT_A : SLOT_B, false, std::nullopt};
     }
 

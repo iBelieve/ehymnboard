@@ -3,6 +3,7 @@ import { env, exports } from "cloudflare:workers";
 import { expect, test } from "vitest";
 import { createFirstAccount, needsSetup } from "../src/worker/accounts";
 import worker from "../src/worker/index";
+import { bundle } from "./bundle";
 import { ADMIN, BASE, post, signIn, signInAsAdmin } from "./signIn";
 
 function get(path: string, headers: Record<string, string> = {}) {
@@ -12,7 +13,7 @@ function get(path: string, headers: Record<string, string> = {}) {
 function upload(headers: Record<string, string>) {
   const form = new FormData();
   form.set("version", "v7");
-  form.set("image", new File([new Uint8Array(512)], "fw.bin"));
+  form.set("image", new File([bundle(new Uint8Array(512), new Uint8Array(512))], "fw.bin"));
   return exports.default.fetch(
     new Request(`${BASE}/firmware`, { method: "POST", headers, body: form }),
   );

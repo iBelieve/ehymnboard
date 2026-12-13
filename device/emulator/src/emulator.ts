@@ -22,6 +22,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { forwardTo, isUpgrade, tunnelTo } from "./backend.ts";
 import { Board, type BoardEvents } from "./board.ts";
+import { type BoardConfig, CONFIG_OFFSET, DEFAULT_CONFIG, encodeConfig } from "./device-config.ts";
 import type { AccessPoint } from "./fake-cyw43.ts";
 import { MockSocket } from "./mock-ws.ts";
 import { type TestCert, TlsServer } from "./tls-server.ts";
@@ -52,9 +53,16 @@ function bootloaderFor(uf2: string) {
   return fs.existsSync(bootloader) ? fs.readFileSync(bootloader) : undefined;
 }
 
-function elfFor(uf2: string, pioBus: boolean | undefined) {
+/**
+ * The ELFs beside the firmware's UF2, for the fast paths: its own, slot B's
+ * build of it and the A/B bootloader's, those of them there are.
+ */
+function elfsFor(uf2: string) {
   const elf = uf2.replace(/\.uf2$/, ".elf");
-  return !pioBus && elf !== uf2 && fs.existsSync(elf) ? fs.readFileSync(elf) : undefined;
+  const dir = path.dirname(uf2);
+  return [elf, path.join(dir, "ehymnboard_b.elf"), path.join(dir, "ehymnboard_bootloader.elf")]
+    .filter((file) => file !== uf2 && fs.existsSync(file))
+    .map((file) => fs.readFileSync(file));
 }
 
 /** A recognizable image for a screen: every byte is (screen * 16 + version). */
@@ -212,6 +220,14 @@ export class MockServer {
       return { status: 200, headers: { "Content-Type": "text/plain" }, body: firmware.version };
     }
     if (req.path === "/firmware/image") {
+      const slot = req.query.slot;
+      if (slot !== "a" && slot !== "b") {
+        return {
+          status: 400,
+          headers: { "Content-Type": "text/plain" },
+          body: "Expected slot=a or slot=b\n",
+        };
+      }
       if (!firmware) {
         return { status: 404 };
       }
@@ -221,9 +237,7 @@ export class MockServer {
       return {
         status: 200,
         headers: { "Content-Type": "application/octet-stream" },
-        // As the real server: slot A's for a board that doesn't say (one on
-        // pico_fota_bootloader, which only runs slot A)
-        body: firmware.images[req.query.slot === "b" ? 1 : 0],
+        body: firmware.images[slot === "b" ? 1 : 0],
       };
     }
     return { status: 404 };
@@ -258,17 +272,26 @@ export interface EmulatorOptions {
    * firmware's build directory, if there is one.
    */
   bootloader?: string;
-  /** Defaults to one WPA2 network matching secrets.example.h. */
+  /** Defaults to one WPA2 network, SSID_1, which DEFAULT_CONFIG has. */
   aps?: AccessPoint[];
+  /**
+   * The board's config in flash at its first boot, as if set up over USB:
+   * DEFAULT_CONFIG's networks unless given, or none (null), as on a board
+   * fresh from the factory.
+   */
+  config?: BoardConfig | null;
   quiet?: boolean;
   trace?: boolean;
   /** Copies the firmware's serial output to stdout. */
   echo?: boolean;
   /**
-   * The firmware's .elf next to its .uf2 enables the fast WiFi bus path;
-   * pioBus forces the real PIO bus driver instead.
+   * The firmware's .elf next to its .uf2 (and slot B's and the bootloader's)
+   * enable the fast paths (fast-paths.ts), the WiFi bus's among them; pioBus
+   * runs the real PIO bus driver instead of that one.
    */
   pioBus?: boolean;
+  /** false emulates every instruction, with no fast paths. */
+  fastPaths?: boolean;
 }
 
 export type Display = BoardEvents["display"] & { atMs: number };
@@ -289,8 +312,13 @@ export class Emulator {
     this.board = new Board({
       firmware: fs.readFileSync(opts.firmware),
       bootloader: opts.bootloader ? fs.readFileSync(opts.bootloader) : bootloaderFor(opts.firmware),
-      elf: elfFor(opts.firmware, opts.pioBus),
+      elfs: opts.fastPaths === false ? [] : elfsFor(opts.firmware),
+      pioBus: opts.pioBus,
       bootrom: fs.readFileSync(BOOTROM),
+      preload:
+        opts.config === null
+          ? []
+          : [{ offset: CONFIG_OFFSET, bytes: encodeConfig(opts.config ?? DEFAULT_CONFIG) }],
       aps: opts.aps ?? [
         { ssid: "SSID_1", password: "PASSPHRASE_1", bssid: [2, 0x11, 0x22, 0x33, 0x44, 0x55] },
       ],

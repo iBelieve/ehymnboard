@@ -18,7 +18,45 @@
 
 import assert from "node:assert/strict";
 import path from "node:path";
+import { test as nodeTest } from "node:test";
 import { Emulator, type EmulatorOptions, testImage } from "../src/emulator.ts";
+
+/**
+ * The share of the tests this run takes, from $EMULATOR_SHARD ("2/4": the
+ * second of four), as CI splits them across jobs; all of them without it.
+ */
+function shardFrom(spec: string | undefined) {
+  if (!spec) {
+    return { index: 0, count: 1 };
+  }
+  const match = /^(\d+)\/(\d+)$/.exec(spec);
+  const [index, shards] = match ? [Number(match[1]), Number(match[2])] : [0, 0];
+  if (index < 1 || index > shards) {
+    throw new Error(`EMULATOR_SHARD must be like 2/4, not ${spec}`);
+  }
+  return { index: index - 1, count: shards };
+}
+
+const SHARD = shardFrom(process.env.EMULATOR_SHARD);
+/**
+ * Where this file's tests start in the round: each file's go round the
+ * shards in turn, from a place of its own, so each shard gets about as
+ * much of every file (and the slow ones) as the others.
+ */
+let next = 0;
+for (const c of Buffer.from(path.basename(process.argv[1] ?? ""))) {
+  next = (next * 31 + c) % 65521;
+}
+
+/**
+ * node:test's test(), for this run's shard of the tests (see SHARD): tests
+ * of other shards aren't registered at all.
+ */
+export function test(name: string, fn: () => void | Promise<void>) {
+  if (next++ % SHARD.count === SHARD.index) {
+    void nodeTest(name, fn);
+  }
+}
 
 /** The firmware under test: $FIRMWARE_UF2, or device/build/ehymnboard.uf2. */
 export const FIRMWARE =

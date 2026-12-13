@@ -24,7 +24,6 @@
 #include <cstring>
 
 #include "boot_flash.h"
-#include "bootloader_install.h"
 #include "firmware_version.h"
 #include "flash_write.h"
 #include "hardware/flash.h"
@@ -80,21 +79,16 @@ static boot::Image running_image()
 
 bool can_install_updates()
 {
-    return running_bootloader() == BootloaderKind::A_B;
+    // Its marker, written after the rest of it: the stub starts slot A
+    // itself while there's none (boot_stub.S)
+    std::array<uint32_t, 4> marker{};
+    memcpy(marker.data(), boot::flash_at(boot::BOOTLOADER_MARKER_OFFSET), sizeof(marker));
+    return marker[0] == boot::BOOTLOADER_MARKER_MAGIC && marker[3] == ~boot::BOOTLOADER_MARKER_MAGIC;
 }
 
 bool after_firmware_update()
 {
-    switch (running_bootloader())
-    {
-    case BootloaderKind::OLD:
-        return old_bootloader::after_firmware_update();
-    case BootloaderKind::A_B:
-        return boot::on_trial(boot::read_records().newest, running_slot());
-    case BootloaderKind::STUB_ONLY:
-        break;
-    }
-    return false;
+    return can_install_updates() && boot::on_trial(boot::read_records().newest, running_slot());
 }
 
 static bool save_record(const boot::Records &records, const boot::Record &record)
@@ -111,21 +105,10 @@ static bool save_record(const boot::Records &records, const boot::Record &record
 
 void commit_running_firmware(const std::string &version)
 {
-    if (running_bootloader() != BootloaderKind::A_B)
+    if (!can_install_updates())
     {
-        // Replacing pico_fota_bootloader commits this firmware with it. Only
-        // if that fails is pico_fota_bootloader told: rewriting its flash info
-        // sector is a moment a power cut leaves it nothing to start.
-        if (running_slot() != boot::SLOT_A || !install_bootloader())
-        {
-            if (running_bootloader() == BootloaderKind::OLD)
-            {
-                old_bootloader::commit();
-            }
-            return;
-        }
+        return;
     }
-
     const auto records = boot::read_records();
     // A CRC of the whole image: once
     const auto image = running_image();

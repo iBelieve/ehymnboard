@@ -1,14 +1,13 @@
 name: Build firmware
 description: >
   Builds the device firmware (device/build) with the pinned Pico SDK and Arm
-  toolchain, warnings as errors. By default a test build: the example
-  secrets, trusting the test root CA (device/certs/test) so the emulator's
-  TLS server is accepted, never for real boards. With `release`, a release
-  build (EHYMNBOARD_RELEASE, see device/README.md, "Releases"): no secrets,
-  and unsigned, for cmake/ota_image.py `release` to sign in a job that runs
-  no build tools. Expects the repository checked out with submodules (and,
-  for a release, certs/ota-signing.pub.pem, which the firmware checks
-  updates with).
+  toolchain, warnings as errors. By default a test build: trusting the test
+  root CA (device/certs/test) so the emulator's TLS server is accepted, and
+  signed with the test key, never for real boards. With `release`, a release
+  build (EHYMNBOARD_RELEASE, see device/README.md, "Releases"): unsigned,
+  for cmake/ota_image.py `release` to sign in a job that runs no build
+  tools. Expects certs/ota-signing.pub.pem for a release, which the firmware
+  checks updates with.
 
 inputs:
   release:
@@ -50,21 +49,38 @@ runs:
         path: pico-sdk
         submodules: recursive
 
-    - name: Install ninja
+    - name: Install ninja and ccache
       shell: bash
-      run: sudo apt-get update && sudo apt-get install -y ninja-build
+      run: sudo apt-get update && sudo apt-get install -y ninja-build ccache
 
-    - name: Create secrets.h and secrets.cmake
-      if: inputs.release != 'true'
+    # The compiler cache from the last build of this kind (a test build or a
+    # release; each job saves its own, under the run's commit). Most of a
+    # change's 1,300 or so compiles are the Pico SDK's, lwIP's and mbedTLS's,
+    # which hardly ever change, so they come from it. Not for a published
+    # release (release.yml): what it builds is signed for real boards, so it's
+    # built from source alone, never from objects another run left in a cache
+    # (any job on master could have saved one under a key this restores).
+    - name: Compiler cache
+      if: github.event_name != 'release'
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/ccache
+        key: ccache-${{ inputs.release == 'true' && 'release' || 'test' }}-${{ env.ARM_GCC_VERSION }}-${{ env.PICO_SDK_VERSION }}-${{ github.sha }}-${{ github.job }}
+        restore-keys: |
+          ccache-${{ inputs.release == 'true' && 'release' || 'test' }}-${{ env.ARM_GCC_VERSION }}-${{ env.PICO_SDK_VERSION }}-
+
+    - name: Set up ccache
+      if: github.event_name != 'release'
       shell: bash
-      working-directory: device
       run: |
-        cp src/secrets.example.h src/secrets.h
-        cp secrets.example.cmake secrets.cmake
+        echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+        echo "CCACHE_MAXSIZE=200M" >> "$GITHUB_ENV"
+        echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+        echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
 
     - uses: astral-sh/setup-uv@v10.4.2
 
-    # pycryptodome, for signing and sealing the OTA images during the build
+    # pycryptodome, for signing the OTA images during the build
     - name: Install Python dependencies
       shell: bash
       working-directory: device
@@ -90,21 +106,23 @@ runs:
         -DWERROR=ON
         -DEHYMNBOARD_RELEASE=ON
         -DEHYMNBOARD_TEST_ROOT_CA=OFF
-        -DEHYMNBOARD_BUILD_NETWORKS=OFF
 
     - name: Build
       shell: bash
       working-directory: device
-      run: ninja -C build
+      run: |
+        ccache --zero-stats
+        ninja -C build
+        ccache --show-stats
 
     - name: Check OTA image was built
       if: inputs.release != 'true'
       shell: bash
       working-directory: device
-      run: test -s build/ehymnboard_ota_bundle.bin && test -s build/ehymnboard_ota_bridge_bundle.bin && test -s build/lib/pico_fota_bootloader/pico_fota_bootloader.uf2
+      run: test -s build/ehymnboard_ota_bundle.bin
 
     # Both slots' binaries, the UF2s and the release build's marker, and
-    # nothing signed or sealed
+    # nothing signed
     - name: Check the release was built
       if: inputs.release == 'true'
       shell: bash
@@ -113,4 +131,4 @@ runs:
         test -s ehymnboard.bin && test -s ehymnboard_b.bin && test -s ehymnboard.uf2
         && test -s ehymnboard_bootloader.uf2 && test -s firmware_version.txt && test -s firmware_release.txt
         && test -s ehymnboard_release_build.txt
-        && test ! -e ehymnboard_ota_bundle.bin && test ! -e ehymnboard_ota_bridge_bundle.bin
+        && test ! -e ehymnboard_ota_bundle.bin

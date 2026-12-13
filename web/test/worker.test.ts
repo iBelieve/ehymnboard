@@ -288,6 +288,7 @@ describe("admin API", () => {
   });
 });
 
+/** Uploads `image`: a bundle, or a number for a bundle of two images of that size. */
 function upload(
   version: string,
   image: number | Uint8Array<ArrayBuffer>,
@@ -295,7 +296,10 @@ function upload(
 ) {
   const form = new FormData();
   form.set("version", version);
-  const bytes = typeof image === "number" ? new Uint8Array(image).fill(7) : image;
+  const bytes =
+    typeof image === "number"
+      ? bundle(new Uint8Array(image).fill(7), new Uint8Array(image).fill(7))
+      : image;
   form.set("image", new File([bytes], "fw.bin"));
   return exports.default.fetch(
     new Request("https://hymnboard.sonrise.io/firmware", {
@@ -306,7 +310,7 @@ function upload(
   );
 }
 
-/** The image a board downloads for `version`, with `slot` (`&slot=…`) or not */
+/** The image a board downloads for `version`, with `slot` (`&slot=…`) */
 async function download(version: string, slot: string) {
   const response = await get(`/firmware/image?device_id=${LEFT}&target_version=${version}${slot}`);
   return response.bytes();
@@ -329,18 +333,18 @@ describe("OTA firmware", () => {
     expect(await latest.text()).toBe("v2");
     expect((await get(`/firmware/latest?device_id=${LEFT}&version=v2`)).status).toBe(204);
 
-    expect((await get("/firmware/image?target_version=v1")).status).toBe(409);
-    const image = await get(`/firmware/image?device_id=${LEFT}&target_version=v2`);
+    expect((await get("/firmware/image?target_version=v1&slot=a")).status).toBe(409);
+    const image = await get(`/firmware/image?device_id=${LEFT}&target_version=v2&slot=a`);
     expect(image.status).toBe(200);
     expect((await image.arrayBuffer()).byteLength).toBe(512);
-    // A single image is from before the A/B bootloader: nothing for a board
-    // on it, in either slot
-    for (const slot of ["a", "b"]) {
-      const response = await get(
-        `/firmware/image?device_id=${LEFT}&target_version=v2&slot=${slot}`,
-      );
-      expect(response.status).toBe(404);
-    }
+  });
+
+  test("refuses a single image, as uploaded for boards from before the A/B bootloader", async () => {
+    const response = await upload("v5", new Uint8Array(512).fill(7));
+    expect(response.status).toBe(400);
+    expect(await response.text()).toBe(
+      "It isn't a bundle of both slots' images (ehymnboard_ota_bundle.bin)\n",
+    );
   });
 
   test("serves each slot its image from a bundle", async () => {
@@ -353,8 +357,12 @@ describe("OTA firmware", () => {
     const response = await get(`/firmware/image?device_id=${LEFT}&target_version=v3&slot=b`);
     expect(response.headers.get("Content-Length")).toBe("768");
     await response.arrayBuffer();
-    // A board on pico_fota_bootloader names no slot
-    expect(await download("v3", "")).toEqual(a);
+    // Only to a board that names its slot (boards on pico_fota_bootloader didn't)
+    for (const slot of ["", "&slot=c"]) {
+      const refused = await get(`/firmware/image?device_id=${LEFT}&target_version=v3${slot}`);
+      expect(refused.status).toBe(400);
+      expect(await refused.text()).toBe("Expected slot=a or slot=b\n");
+    }
   });
 
   test("refuses a bundle that's cut short", async () => {

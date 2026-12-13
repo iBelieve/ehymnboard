@@ -15,10 +15,8 @@ e2e/.auth/
 device/emulator/autobahn/reports/
 *.tsbuildinfo
 
-# Third-party code and files other tools write: the bootloader submodule, the
-# vendored KiCad library and Waveshare driver, and the Pico VS Code
-# extension's settings
-device/lib/
+# Third-party code and files other tools write: the vendored KiCad library
+# and Waveshare driver, and the Pico VS Code extension's settings
 device/build*/
 hardware/KiCad-RP-Pico/
 thirdparty/

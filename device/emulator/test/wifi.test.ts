@@ -17,9 +17,8 @@
  */
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import type { AccessPoint } from "../src/fake-cyw43.ts";
-import { boot, count } from "./helpers.ts";
+import { boot, count, test } from "./helpers.ts";
 
 test("skips unknown networks and joins the known one", () => {
   const emu = boot({

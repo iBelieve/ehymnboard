@@ -20,12 +20,11 @@
 // the board always comes back on working firmware, and ends up on the update.
 // Each test cuts the power part way through one flash operation (see
 // Board.cutPowerDuring()). The download into the other slot is cut in
-// ota.test.ts; the move from pico_fota_bootloader in migration.test.ts.
+// ota.test.ts.
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import type { FlashOp } from "../src/board.ts";
 import { OtaBuild } from "../src/ota-image.ts";
-import { boot, count, FIRMWARE } from "./helpers.ts";
+import { boot, count, FIRMWARE, test } from "./helpers.ts";
 
 const build = new OtaBuild(FIRMWARE);
 const NEXT = build.nextVersion("ota2");

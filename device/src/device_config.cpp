@@ -375,30 +375,4 @@ std::string secret_hex(const Secret &secret)
     return hex;
 }
 
-std::optional<Config> seeded(const Config &config, const std::vector<Network> &build_networks, const Secret &new_secret)
-{
-    Config next = config;
-    if (next.networks.empty())
-    {
-        // All of them or none: one left out would never be joined again, as
-        // a board with networks of its own joins only those
-        const bool all_taken = std::all_of(build_networks.begin(), build_networks.end(), [&next](const Network &n) {
-            return add_network(next, n.ssid, n.passphrase).empty();
-        });
-        if (!all_taken)
-        {
-            next.networks.clear();
-        }
-    }
-    if (!next.secret)
-    {
-        next.secret = new_secret;
-    }
-    if (next == config)
-    {
-        return std::nullopt;
-    }
-    return next;
-}
-
 } // namespace device_config

@@ -18,18 +18,15 @@
 
 // mbedTLS build options for this firmware: a TLS 1.2 client for
 // hymnboard.sonrise.io (behind Cloudflare, ECDSA or RSA certificates), with
-// as little else as possible. pico-sdk's pico_mbedtls includes this file by
-// name; this directory comes before pico_fota_bootloader's include directory,
-// whose mbedtls_config.h (AES and SHA-256 for the OTA image) is a subset of
-// this one. Its options are repeated here so the AES and SHA-256 code both
-// sides link against is built the same way.
+// as little else as possible, and ECDSA P-256 to check OTA images' signatures
+// (ota_slots.cpp). pico-sdk's pico_mbedtls includes this file by name.
 
 #pragma once
 
-// tls.cpp checks that this file, and not the bootloader's, is in use
+// tls.cpp checks that this file, and not another mbedtls_config.h, is in use
 #define EHYMNBOARD_MBEDTLS_CONFIG 1
 
-// --- Shared with pico_fota_bootloader's OTA image decryption ---------------
+// --- AES (TLS's AES-GCM suites) and SHA-256 (TLS, OTA images) -------------
 #define MBEDTLS_AES_C
 #define MBEDTLS_AES_FEWER_TABLES
 #define MBEDTLS_SHA256_C

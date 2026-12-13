@@ -22,7 +22,6 @@
 
 #include <cstring>
 #include <string>
-#include <vector>
 
 #include "boot_control.h"
 #include "flash_write.h"
@@ -44,7 +43,8 @@ static_assert(device_config::RECORD_BYTES % FLASH_PAGE_SIZE == 0, "a record is w
 static device_config::Config config;
 static std::string host_this_boot;
 // Whether the record config_load() read holds only what this firmware reads
-// (not a later format's, or networks it refuses): if not, the seed leaves it
+// (not a later format's, or networks it refuses): if not, making a secret
+// leaves it
 static bool loaded_exactly = true;
 
 static const uint8_t *stored_sector()
@@ -64,7 +64,7 @@ void config_load()
     }
     else
     {
-        printf("Config: none in flash, using the build's\n");
+        printf("Config: none in flash\n");
     }
     host_this_boot = config.host.empty() ? EHYMNBOARD_SERVER_HOST : config.host;
 }
@@ -121,8 +121,12 @@ static device_config::Secret make_secret()
     return secret;
 }
 
-void config_seed(const std::vector<device_config::Network> &build_networks)
+void config_make_secret()
 {
+    if (config.secret)
+    {
+        return;
+    }
     if (!loaded_exactly)
     {
         // Saving would drop what a later firmware saved, which it needs if
@@ -130,25 +134,9 @@ void config_seed(const std::vector<device_config::Network> &build_networks)
         printf("Config: holds what this firmware doesn't read (a later firmware's), leaving it as it is\n");
         return;
     }
-    const bool had_networks = !config.networks.empty();
-    const bool had_secret = config.secret.has_value();
-    const auto next = device_config::seeded(config, build_networks, had_secret ? *config.secret : make_secret());
-    // On every boot it happens, not just the one that saves: seeded() takes
-    // all of the build's networks or none
-    if (!had_networks && !build_networks.empty() && (!next || next->networks.empty()))
-    {
-        printf("Config: left the build's networks out (more than %u, or one it won't keep); joining them still\n",
-               static_cast<unsigned>(device_config::MAX_NETWORKS));
-    }
-    if (!next || !config_save(*next))
-    {
-        return;
-    }
-    if (!had_networks && !config.networks.empty())
-    {
-        printf("Config: took the build's %u network(s)\n", static_cast<unsigned>(config.networks.size()));
-    }
-    if (!had_secret)
+    auto next = config;
+    next.secret = make_secret();
+    if (config_save(next))
     {
         printf("Config: made a secret\n");
     }

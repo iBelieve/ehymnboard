@@ -16,15 +16,14 @@ Cloudflare as the Worker `hymnboard`, at `hymnboard.sonrise.io` (see
 | `src/shared/` | Code both sides run: screen geometry, API types, and the 1-bit text rasterizer (opentype.js + scanline fill) |
 | `test/`       | Rasterizer tests against reference screens (`fixtures/render/`) and endpoint tests in the Workers runtime    |
 
-The device endpoints answer byte for byte as the old Flask server's did
-(`server/` at commit 02ece7f): `GET /images/{1,2,3}` returns the raw
+The firmware hard-codes the device endpoints, so they keep their paths,
+query parameters and response bytes: `GET /images/{1,2,3}` returns the raw
 81,600-byte buffer with a bare SHA-1 `ETag` (or 304 for a matching `?etag=`,
 unless `&redraw=1`, which newer boards add when redrawing; see below),
 plus `/device_booted`, `/ok` and the OTA endpoints `/firmware/latest` and
 `/firmware/image`. A release is uploaded as a bundle of two images, one for
 each slot of the boards' A/B bootloader, and `/firmware/image?slot=b` (or
-`a`) serves one of them; without `slot` it serves slot A's, as boards on
-pico_fota_bootloader expect (see `src/worker/firmware.ts`).
+`a`) serves one of them (see `src/worker/firmware.ts`).
 
 Boards also keep a WebSocket open at `GET /ws` (the messages are in
 [device/README.md](../device/README.md#talking-to-the-server)), so the
@@ -94,15 +93,14 @@ secret in one of two ways:
   its socket, and for the next hour the first secret the board sends becomes
   its own. The page shows until when, and then when it enrolled. Only then:
   the board ids are in this repository, so anyone could claim a board's
-  secret before it did. Outside that hour a board without a secret that sends
-  one is treated as sending none. A board from `EXTRA_DEVICE_IDS` has no
-  record, so it never enrolls.
+  secret before it did. A board from `EXTRA_DEVICE_IDS` has no record, so it
+  never enrolls.
 
-From then on a socket with another secret is refused. One with none
-(firmware from before secrets) is refused while the board's socket with its
-secret is open (so it can't knock the board off), and once Flagship's
-`require-board-secret` flag is on for that board, whose rules match only
-`deviceId`. If Flagship can't answer, the board may connect. An admin can rename a board or change its
+A socket from a board with a record is refused unless it sends the board's
+secret, or, in that hour, one to enroll: one with no secret, a wrong one, or
+one sent outside the hour by a board without a secret is refused (403). Only
+`EXTRA_DEVICE_IDS` without a record, which only test deploys set, connect
+without one. An admin can rename a board or change its
 healthchecks.io check, or remove it with `null`, with
 `PATCH /api/boards/<id>` (`{ "name", "healthcheck_url" }`), for example with
 `curl` and an API key, and remove a board (a mistyped one, say) with
@@ -274,14 +272,9 @@ own store, which starts empty, so every flag is off until one is made there:
 the Worker tests put flags in it through its admin API, and the e2e tests'
 server makes `partial-refresh` on for every board (see `e2e/README.md`).
 
-| Flag                   | What it does                                                                                                                                                                                                                                                                 |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `require-board-secret` | Refuses the board's socket unless it sends a secret (see "Boards and their secrets"). Turn it on for a board only once the server has its secret (the Hymn Boards page says "Secret set up" or "Enrolled its secret"): one the board made and hasn't enrolled counts as none |
-| `partial-refresh`      | Sends the board's `state` with `partial`, so it updates its panels with a partial refresh (see `device/README.md`). The admin shows a "Partial refresh" badge                                                                                                                |
-
-`require-board-secret` is evaluated when a board connects without its
-secret, so turning it on leaves sockets already open until the board next
-reconnects.
+| Flag              | What it does                                                                                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `partial-refresh` | Sends the board's `state` with `partial`, so it updates its panels with a partial refresh (see `device/README.md`). The admin shows a "Partial refresh" badge |
 
 The Durable Object evaluates `partial-refresh` whenever it sends a board `state`
 (when lines or firmware change, or the board connects), and only then: a

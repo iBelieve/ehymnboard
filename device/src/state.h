@@ -40,13 +40,12 @@ struct SavedState
     uint64_t magic = SAVED_STATE_MAGIC;
     uint16_t version = STATE_VERSION;
 
-    // Firmware from before the A/B bootloader keeps its OTA notes here (the
+    // Firmware from before the A/B bootloader kept its OTA notes here (the
     // version being installed, and one that was rolled back). This firmware
-    // keeps its own in the boot record (see update_notes.h), but carries
-    // these over unchanged: if pico_fota_bootloader rolls it back, the older
-    // firmware reads them to reject it. They come first and never move, so
-    // firmware on either side of a STATE_VERSION change can read them (see
-    // reset()).
+    // keeps its own in the boot record (see update_notes.h), and carries
+    // these over unchanged: they keep their place, as the fields after them
+    // can't move without a STATE_VERSION change, which would redraw every
+    // board. They come first and never move (see reset()).
     char ota_attempted_version[OTA_VERSION_SIZE] = {};
     char ota_rejected_version[OTA_VERSION_SIZE] = {};
 
