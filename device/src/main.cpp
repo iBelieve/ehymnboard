@@ -43,7 +43,6 @@
 #include <optional>
 #include <stdio.h>
 #include <string>
-#include <vector>
 
 // How long to wait before retrying screens whose download failed
 static constexpr uint64_t FETCH_RETRY_MS = 15'000;
