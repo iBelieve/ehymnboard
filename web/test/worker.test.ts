@@ -3,6 +3,7 @@ import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { BoardState } from "../src/shared/api";
 import { getFont } from "../src/shared/font";
+import { packPixelRuns } from "../src/shared/pixel-runs";
 import { renderScreen } from "../src/shared/render";
 import { SCREEN_BYTES } from "../src/shared/screen";
 import { bundle } from "./bundle";
@@ -81,6 +82,24 @@ describe("GET /images/:id (device protocol)", () => {
     expect(byQuery.headers.get("Etag")).toBe(etag);
 
     expect((await get("/images/2", { "If-None-Match": etag })).status).toBe(304);
+  });
+
+  test("serves the image packed as pixel runs to boards that ask (packed=1)", async () => {
+    const raw = await get("/images/3");
+    const res = await get("/images/3?packed=1");
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("application/octet-stream");
+    // The same image, so the same ETag
+    expect(res.headers.get("Etag")).toBe(raw.headers.get("Etag"));
+    const body = new Uint8Array(await res.arrayBuffer());
+    expect(body).toEqual(packPixelRuns(new Uint8Array(await raw.arrayBuffer())));
+
+    const etag = raw.headers.get("Etag")!;
+    expect((await get(`/images/3?etag=${etag}&packed=1`)).status).toBe(304);
+    // A redraw gets it packed too
+    const redraw = await get(`/images/3?etag=${etag}&packed=1&redraw=1`);
+    expect(new Uint8Array(await redraw.arrayBuffer())).toEqual(body);
   });
 
   test("404s for screens that don't exist", async () => {
@@ -273,6 +292,19 @@ describe("admin API", () => {
       );
       expect(res.status, body).toBe(400);
     }
+  });
+
+  test("rejects lines whose screen would pack to more than a board takes", async () => {
+    const before = await (await get("/api/state", AUTH)).json<BoardState>();
+    // Accents stacked on fraction slashes: under 100 characters, but over
+    // 32 KB packed (see pixel-runs.test.ts)
+    const intricate = "\u2044\u0328\u030a\u2044".repeat(20);
+    const res = await putLines(["1", "2", intricate, intricate, "5", "6"]);
+    expect(res.status).toBe(400);
+    expect(await res.text()).toBe(
+      "Screen 2's lines are too intricate for the boards to download; simplify them\n",
+    );
+    expect(await (await get("/api/state", AUTH)).json<BoardState>()).toEqual(before);
   });
 
   test("saves trimmed lines and serves the stored screen bits", async () => {

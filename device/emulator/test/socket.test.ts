@@ -19,7 +19,7 @@
 // The board's WebSocket to the server: how it keeps it up, notices when it's
 // dead, backs off, and catches up on what changed while it was down.
 import assert from "node:assert/strict";
-import { CLOSE_REPLACED, type Emulator, testImage } from "../src/emulator.ts";
+import { CLOSE_REPLACED, type Emulator, imageBody, testImage } from "../src/emulator.ts";
 import { boot, count, test, waitForFirstImages } from "./helpers.ts";
 
 /** Boots and waits until the first images are on the panels and the server knows. */
@@ -189,7 +189,7 @@ test("takes state messages as long as the real server's, one after another", () 
 test("an image without a usable ETag is drawn once, not downloaded again and again", () => {
   const emu = boot();
   emu.server.override = (req) =>
-    req.path === "/images/2" ? { status: 200, body: testImage(2, 1) } : undefined;
+    req.path === "/images/2" ? { status: 200, body: imageBody(req, testImage(2, 1)) } : undefined;
   const at = waitForFirstImages(emu);
   emu.run(60_000);
   assert.equal(emu.net.requests.filter((r) => r.path === "/images/2").length, 1);

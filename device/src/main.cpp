@@ -158,7 +158,7 @@ static bool any_needs_drawing(const Screens &screens)
 // its fifth update in a row, or what it shows isn't kept
 static bool needs_full(const Screens &screens, std::size_t i)
 {
-    return screens.redraw.at(i) || screens.images.for_partial(i) == nullptr;
+    return screens.redraw.at(i) || !screens.images.for_partial(i);
 }
 
 namespace
@@ -348,8 +348,9 @@ static void load_screen(Screens &screens, const Round &round, std::size_t i, Rou
     // The download may have taken most of a minute, and resetting and loading
     // the panel take seconds more
     long_watchdog_update();
+    const auto packed = fetched_image();
     auto &panel = *screens.panels.at(i);
-    const auto *old = round.partial ? screens.images.for_partial(i) : nullptr;
+    const auto old = round.partial ? screens.images.for_partial(i) : std::nullopt;
     auto &loaded = results.loaded.at(i);
     loaded.loaded = true;
     loaded.etag = etag;
@@ -363,16 +364,16 @@ static void load_screen(Screens &screens, const Round &round, std::size_t i, Rou
         loaded.off = true;
         return;
     }
-    loaded.partial = old != nullptr && panel.loadPartial(*old, image_buffer);
+    loaded.partial = old && panel.loadPartial(*old, packed);
     if (!loaded.partial)
     {
-        panel.loadFull(image_buffer);
+        panel.loadFull(packed);
     }
-    // The panel has the old image now, so it's packed only until here: the
-    // new one takes its place (the next download overwrites image_buffer)
+    // The panel has the old image now, so it's kept only until here: the new
+    // one takes its place, as it came
     if (screens.partial_refresh)
     {
-        screens.images.loaded(i, image_buffer.data(), image_buffer.size());
+        screens.images.loaded(i, packed);
     }
 }
 
@@ -473,11 +474,11 @@ static void draw_loaded(Screens &screens, RoundResults &results)
 // it just drew
 static void log_kept(const ShownImages &images, std::size_t i)
 {
-    const auto *kept = images.for_partial(i);
-    if (kept != nullptr)
+    const auto kept = images.for_partial(i);
+    if (kept)
     {
         printf("Screen %d's image kept for partial refresh (%u bytes packed, %u in all)\n", static_cast<int>(i + 1),
-               static_cast<unsigned>(kept->size()), static_cast<unsigned>(images.packed_bytes()));
+               static_cast<unsigned>(kept->size), static_cast<unsigned>(images.packed_bytes()));
     }
     else
     {
