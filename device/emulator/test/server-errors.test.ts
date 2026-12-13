@@ -17,11 +17,10 @@
  */
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import { packPixelRuns } from "../../../web/src/shared/pixel-runs.ts";
 import { type Emulator, testImage } from "../src/emulator.ts";
 import type { HttpResponse } from "../src/virtual-net.ts";
-import { boot, count } from "./helpers.ts";
+import { boot, count, test } from "./helpers.ts";
 
 // The first loop's images, failing the given screen in the given way.
 function failScreen(emu: Emulator, screen: number, response: HttpResponse) {

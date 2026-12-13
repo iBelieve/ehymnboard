@@ -21,7 +21,7 @@ import {
   type BoardRecord,
 } from "./boards";
 import { bundleRelease } from "./firmware";
-import { partialRefreshFor, requireBoardSecretFor } from "./flags";
+import { partialRefreshFor } from "./flags";
 import { migrate } from "./migrations";
 import { REDRAW_HOUR, redrawDue, redrawTimeZone } from "./redraw";
 
@@ -89,8 +89,6 @@ type SocketAttachment = {
   timeZone?: string;
   partialRefresh?: boolean;
   gone?: boolean;
-  /** Whether it came with the board's secret. */
-  authenticated?: boolean;
 };
 
 // A board that keeps downloading the same image never kept its ETag (say, a
@@ -101,7 +99,7 @@ export const STUCK_ETAG_DOWNLOADS = 3;
 
 type StoredScreen = { etag: string; buffer: ArrayBuffer };
 type ScreenRow = StoredScreen & { id: number };
-type FirmwareRow = Omit<FirmwareInfo, "signed"> & {
+type FirmwareRow = FirmwareInfo & {
   image: ArrayBuffer;
   release_number: number | null;
 };
@@ -332,12 +330,17 @@ export class HymnBoard extends DurableObject<Env> {
     }
   }
 
+  /** A board's record, if it has one. */
+  private storedRecord(id: string): BoardRecord | undefined {
+    return this.sql.exec<BoardRecord>("SELECT * FROM boards WHERE id = ?", id).toArray()[0];
+  }
+
   /**
    * A board's record; for one of the deploy's EXTRA_DEVICE_IDS without one, a
    * stand-in named by its id; undefined for any other board.
    */
   private boardRecord(id: string): BoardRecord | undefined {
-    const row = this.sql.exec<BoardRecord>("SELECT * FROM boards WHERE id = ?", id).toArray()[0];
+    const row = this.storedRecord(id);
     if (row) {
       return row;
     }
@@ -466,9 +469,9 @@ export class HymnBoard extends DurableObject<Env> {
       return false;
     }
     console.log(`Secret reset, may enroll until ${until}: ${this.nameOf(id)} (${id})`);
-    // A socket that came with an old secret mustn't outlive it, and one
-    // without lets the board enroll when it reconnects, in seconds. Its
-    // panels stay as they are: a board only redraws for new lines
+    // A socket that came with an old secret mustn't outlive it, and closing
+    // it lets the board enroll when it reconnects, in seconds. Its panels
+    // stay as they are: a board only redraws for new lines
     this.closeSocketsOf(id, "secret reset");
     return true;
   }
@@ -482,66 +485,38 @@ export class HymnBoard extends DurableObject<Env> {
   }
 
   /**
-   * Whether a board's socket may connect with the secret it sent (none, or
-   * one from its upgrade's Authorization): `refusal` says why not, and
-   * `authenticated` whether it proved it's the board. See boards.ts.
+   * Why a board's socket may not connect with the secret it sent (none, or
+   * one from its upgrade's Authorization), or undefined if it may. See
+   * boards.ts.
    */
   private async checkSecret(
-    given: BoardRecord,
+    id: string,
     secret: string | null | undefined,
-  ): Promise<{ refusal?: string; authenticated: boolean; provedHash?: string }> {
+  ): Promise<string | undefined> {
     if (secret === null) {
-      return { refusal: "its Authorization isn't a secret", authenticated: false };
+      return "its Authorization isn't a secret";
     }
-    if (secret !== undefined) {
-      const hash = await hashSecret(secret);
-      // Read again after the wait: a Set up or Reset may have changed it since
-      const record = this.boardRecord(given.id) ?? given;
-      if (record.secret_hash !== null) {
-        return sameHash(hash, record.secret_hash)
-          ? { authenticated: true, provedHash: hash }
-          : { refusal: "its secret is wrong", authenticated: false };
-      }
-      if (enrolling(record)) {
-        return this.enroll(record, hash)
-          ? { authenticated: true, provedHash: hash }
-          : { refusal: "another secret was enrolled first", authenticated: false };
-      }
-      // Until an admin lets it enroll, as if it had sent none
-      console.log(`${record.name} (${record.id}) sent a secret, but may not enroll it now`);
+    if (this.storedRecord(id) === undefined) {
+      // One of EXTRA_DEVICE_IDS, which a deploy for testing lets in without a
+      // record, so without a secret to check
+      return undefined;
     }
-    const knockingOff = {
-      refusal: "it sent no secret, and its socket with one is open",
-      authenticated: false,
-    };
-    if (this.hasLiveSocketWithSecret(given.id)) {
-      return knockingOff;
+    if (secret === undefined) {
+      return "it sent no secret";
     }
-    const required = await requireBoardSecretFor(this.env.FLAGS, given.id);
-    if (required === true) {
-      return {
-        refusal: "it sent no secret, and require-board-secret is on for it",
-        authenticated: false,
-      };
+    const hash = await hashSecret(secret);
+    // Read after the wait: a Set up, Reset or Remove may have changed it since
+    const record = this.storedRecord(id);
+    if (record === undefined) {
+      return "its record was removed meanwhile";
     }
-    // Again after the wait: the board may have connected with its secret
-    // meanwhile, and accepting this one would replace that socket
-    return this.hasLiveSocketWithSecret(given.id) ? knockingOff : { authenticated: false };
-  }
-
-  /** Whether one of the board's sockets came with its secret and is still heard from. */
-  private hasLiveSocketWithSecret(id: string): boolean {
-    return this.openSockets(id).some((ws) => this.liveWithSecret(ws));
-  }
-
-  /** Whether a socket came with its board's secret and is still heard from. */
-  private liveWithSecret(ws: WebSocket): boolean {
-    const at = this.lastHeardFrom(ws);
-    return (
-      attachmentOf(ws)?.authenticated === true &&
-      at !== undefined &&
-      Date.now() - at < SOCKET_SILENT_MS
-    );
+    if (record.secret_hash !== null) {
+      return sameHash(hash, record.secret_hash) ? undefined : "its secret is wrong";
+    }
+    if (enrolling(record)) {
+      return this.enroll(record, hash) ? undefined : "another secret was enrolled first";
+    }
+    return "it has no secret yet, and may not enroll one now";
   }
 
   /**
@@ -559,7 +534,7 @@ export class HymnBoard extends DurableObject<Env> {
       record.id,
       new Date().toISOString(),
     );
-    const stored = this.boardRecord(record.id)?.secret_hash;
+    const stored = this.storedRecord(record.id)?.secret_hash;
     if (stored !== hash) {
       return false;
     }
@@ -628,15 +603,11 @@ export class HymnBoard extends DurableObject<Env> {
 
   getFirmwareInfo(): FirmwareInfo | null {
     const row = this.sql
-      .exec<Omit<FirmwareRow, "image">>(
-        "SELECT version, size, sha256, uploaded_at, release, release_number FROM firmware WHERE id = 1",
+      .exec<FirmwareInfo>(
+        "SELECT version, size, sha256, uploaded_at, release FROM firmware WHERE id = 1",
       )
       .toArray()[0];
-    if (!row) {
-      return null;
-    }
-    const { release_number: releaseNumber, ...info } = row;
-    return { ...info, signed: releaseNumber !== null };
+    return row ?? null;
   }
 
   /** The firmware image, and how the board asking for it is known. */
@@ -708,7 +679,6 @@ export class HymnBoard extends DurableObject<Env> {
       sha256,
       uploaded_at: new Date().toISOString(),
       release,
-      signed: releaseNumber !== null,
     };
     this.sql.exec(
       `INSERT OR REPLACE INTO firmware
@@ -733,7 +703,7 @@ export class HymnBoard extends DurableObject<Env> {
 
   /**
    * A board's upgrade request, whose Upgrade header the Worker checked.
-   * Refuses a board without a record, or with the wrong secret (see
+   * Refuses a board without a record, or without its secret (see
    * boards.ts); otherwise accepts the socket, closes any older one from the
    * same board, and sends the board its state.
    */
@@ -750,19 +720,14 @@ export class HymnBoard extends DurableObject<Env> {
       return refused("Unknown device\n");
     }
     const { name } = record;
-    const { refusal, authenticated, provedHash } = await this.checkSecret(
-      record,
+    // Decided on the record as it is after hashing the secret, with no wait
+    // between that and accepting the socket
+    const refusal = await this.checkSecret(
+      deviceId,
       bearerSecret(request.headers.get("Authorization")),
     );
     if (refusal !== undefined) {
       console.log(`Refusing a socket from ${name} (${deviceId}): ${refusal}`);
-      return refused("Refused\n");
-    }
-    // Removed, or set up again, while its secret was checked (it may have
-    // enrolled the one it sent meanwhile)
-    const still = this.boardRecord(deviceId)?.secret_hash;
-    if (still === undefined || (still !== record.secret_hash && still !== provedHash)) {
-      console.log(`Refusing a socket from ${name} (${deviceId}): its record changed meanwhile`);
       return refused("Refused\n");
     }
 
@@ -785,7 +750,6 @@ export class HymnBoard extends DurableObject<Env> {
       version: this.env.CF_VERSION_METADATA.id,
       colo,
       timeZone: timeZoneOf(request),
-      authenticated,
     } satisfies SocketAttachment);
 
     const at = new Date(now).toISOString();
@@ -1157,7 +1121,6 @@ function attachmentOf(ws: WebSocket): SocketAttachment | undefined {
           : undefined,
       partialRefresh: "partialRefresh" in attachment && attachment.partialRefresh === true,
       gone: "gone" in attachment && attachment.gone === true,
-      authenticated: "authenticated" in attachment && attachment.authenticated === true,
     };
   }
   return undefined;

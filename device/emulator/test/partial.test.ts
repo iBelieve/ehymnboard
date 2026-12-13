@@ -21,7 +21,6 @@
 // The panel model changes only the pixels where the new image differs from
 // the old one given, so a wrong old image shows up as a wrong frame.
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import { PARTIAL_REFRESH_MS, RAM_BYTES, ROW_BYTES } from "../src/epaper.ts";
 import { packPixelRuns } from "../../../web/src/shared/pixel-runs.ts";
 import type { Emulator } from "../src/emulator.ts";
@@ -31,6 +30,7 @@ import {
   assertNoPanelFaults,
   boot,
   FIRMWARE,
+  test,
   waitForFirstImages,
 } from "./helpers.ts";
 
@@ -99,18 +99,20 @@ function change(emu: Emulator, screen: number, draw = hymn) {
 }
 
 /**
- * Gives every screen a new image at once and returns how the board drew
- * them, once that round of updates is over.
+ * Gives `screens` new images at once, in one state message (so no round can
+ * start from a state that changes only some of them), and returns how the
+ * board drew them, once that round of updates is over.
  */
-function changeAll(emu: Emulator) {
+function changeTogether(emu: Emulator, screens = [1, 2, 3]) {
   const before = emu.displays.length;
-  const images = [1, 2, 3].map((screen) => {
+  const images = screens.map((screen) => {
     const image = hymn(++version);
-    emu.server.setImageBody(screen, `h${version}-${screen}`, image);
+    emu.server.images.set(screen, { etag: `h${version}-${screen}`, body: image });
     return image;
   });
-  emu.waitFor("all three drawn", () => emu.displays.length === before + 3, 60_000);
-  waitForShown(emu, `h${version}-3`);
+  emu.server.pushState();
+  emu.waitFor("all drawn", () => emu.displays.length === before + screens.length, 60_000);
+  waitForShown(emu, `h${version}-${screens.at(-1)}`);
   return { round: emu.displays.slice(before), images };
 }
 
@@ -172,7 +174,7 @@ test("updates partially once it knows what a panel shows, fully every 5th time a
 test("updates every screen the lines change together, partially, once all three are downloaded", () => {
   const { emu } = bootPartial();
   const serialBefore = emu.serial.length;
-  const { round, images } = changeAll(emu);
+  const { round, images } = changeTogether(emu);
   assert.deepEqual(
     round.map((d) => [d.screen, d.updateControl]),
     [
@@ -207,6 +209,42 @@ test("a partial update the panel missed is drawn again with a full one, and the 
   assertNoPanelFaults(emu);
 });
 
+test("a partial update that ends far too soon is caught though a panel started after it never gets busy", () => {
+  const { emu } = bootPartial();
+  // Screen 2's panel isn't connected any more, so starting its update takes
+  // the 100 ms the board waits for BUSY, and screen 1's next partial update
+  // ends after 30 ms without drawing
+  emu.board.panels[1].unresponsive = true;
+  const panel = emu.board.panels[0];
+  const activate = panel.activate.bind(panel);
+  let cutShort = true;
+  panel.activate = () => {
+    if (cutShort && panel.regs.updateControl === PARTIAL) {
+      cutShort = false;
+      panel.busyFor(30);
+      return;
+    }
+    activate();
+  };
+  const before = emu.displays.length;
+  const changed = emu.serial.length;
+  const image = hymn(++version);
+  emu.server.images.set(1, { etag: `h${version}-1`, body: image });
+  emu.server.images.set(2, { etag: `h${version}-2`, body: hymn(version) });
+  emu.server.pushState();
+  emu.waitForSerial(
+    "Screen 1 didn't draw its image, trying again with a full update",
+    60_000,
+    changed,
+  );
+  emu.waitFor("screen 1 drawn", () => emu.displays.length === before + 1, 60_000);
+  const display = emu.displays.at(-1);
+  assert.equal(display?.screen, 1);
+  assert.equal(display.updateControl, FULL);
+  assert.deepEqual(display.frame, image);
+  assertNoPanelFaults(emu);
+});
+
 test("doesn't mix full and partial updates in a round, though each panel has its own count", () => {
   const { emu } = bootPartial();
   // Screen 1's next update is its fifth, and screen 2 has its own count
@@ -218,15 +256,7 @@ test("doesn't mix full and partial updates in a round, though each panel has its
   // update, so screen 2 gets one too, and screen 3, which the change doesn't
   // touch, isn't drawn
   const before = emu.displays.length;
-  const images = [1, 2].map((screen) => {
-    const image = hymn(++version);
-    emu.server.images.set(screen, { etag: `h${version}-${screen}`, body: image });
-    return image;
-  });
-  emu.server.pushState();
-  emu.waitFor("both drawn", () => emu.displays.length === before + 2, 60_000);
-  waitForShown(emu, `h${version}-2`);
-  const round = emu.displays.slice(before);
+  const { round, images } = changeTogether(emu, [1, 2]);
   assert.deepEqual(
     round.map((d) => [d.screen, d.updateControl]),
     [

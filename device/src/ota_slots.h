@@ -20,8 +20,8 @@
 
 // The firmware's side of A/B updates (see boot_control.h): it runs from slot A
 // or B, downloads an update into the other slot, and asks the bootloader to
-// try it. Under pico_fota_bootloader it does no updates, only moves the board
-// to the A/B bootloader once it has proven itself (see bootloader_install.h).
+// try it. Without the A/B bootloader (only its stub, which starts slot A) it
+// does no updates.
 
 #include <cstddef>
 #include <cstdint>
@@ -47,13 +47,12 @@ bool after_firmware_update();
 bool can_install_updates();
 
 // This firmware, `version`, works: tells the bootloader to keep it, and
-// closes the notes on its update. Under pico_fota_bootloader, also installs
-// the A/B bootloader (from slot A). Writes flash only when something
-// changes; safe to call again.
+// closes the notes on its update. Writes flash only when something changes;
+// safe to call again.
 void commit_running_firmware(const std::string &version);
 
-// The version a rollback left rejected (see update_notes.h); none before the
-// A/B bootloader
+// The version a rollback left rejected (see update_notes.h); none without
+// the A/B bootloader
 std::string rejected_version();
 
 struct RollbackSeen
@@ -65,7 +64,7 @@ struct RollbackSeen
 };
 // If the bootloader went back to this firmware after another failed: deals
 // with it, in one record write, and says what failed. Only on the A/B
-// bootloader (firmware from before it handles pico_fota_bootloader's).
+// bootloader.
 std::optional<RollbackSeen> handle_rollback();
 
 // Firmware on trial got its socket live, so an outage can't be what fails
@@ -73,7 +72,7 @@ std::optional<RollbackSeen> handle_rollback();
 void note_reached_server();
 
 // This firmware, on trial, is broken: on the next boot the bootloader goes
-// back to the other slot at once (pico_fota_bootloader does on any reboot)
+// back to the other slot at once
 void abandon_update();
 
 // The board couldn't get online after the rollback of `version` either:

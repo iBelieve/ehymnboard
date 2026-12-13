@@ -1,4 +1,6 @@
 build*
+# No longer used (WiFi networks are in each board's config), but an old
+# copy holds passphrases: never commit it
 secrets.h
 # The release signing key's private half (README.md, "Signing")
 /ota-signing.key

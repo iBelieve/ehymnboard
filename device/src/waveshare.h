@@ -23,6 +23,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 
 #include "gpio.h"
 #include "pico/stdlib.h"
@@ -83,9 +84,11 @@ class Waveshare13K
     bool prepareUpdate();
 
     // Starts the update loaded and prepared, and returns once the panel is
-    // busy with it. False if it never got busy: it didn't start the update
-    // (it isn't connected, or it missed a command).
-    bool startUpdate();
+    // busy with it, calling `meanwhile` while it waits (up to 100 ms), so
+    // the caller can keep watching panels already updating. False if it never
+    // got busy: it didn't start the update (it isn't connected, or it missed
+    // a command).
+    bool startUpdate(const std::function<void()> &meanwhile);
 
     // Whether the panel is still busy with the update startUpdate() started
     bool updating();
@@ -115,7 +118,7 @@ class Waveshare13K
 
     bool waitUntilIdle(uint32_t timeout_ms);
     bool waitWhileBusy(uint32_t timeout_ms);
-    bool waitForBusy();
+    bool waitForBusy(const std::function<void()> &meanwhile = {});
 
     bool hardwareReset();
     bool softwareReset();

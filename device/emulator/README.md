@@ -12,8 +12,7 @@ locally and no Wokwi account is needed.
 ## Run the scenario tests
 
 Build the firmware with `-DEHYMNBOARD_TEST_ROOT_CA=ON`, so it trusts the
-emulator's TLS server (`device/src/secrets.h` copied from `secrets.example.h`
-matches the fake AP `SSID_1`), then:
+emulator's TLS server, then:
 
 ```sh
 cd device/emulator
@@ -21,14 +20,25 @@ pnpm install
 pnpm test                                   # uses ../build/ehymnboard.uf2
 FIRMWARE_UF2=/path/to/ehymnboard.uf2 pnpm test
 EMULATOR_VERBOSE=1 pnpm test                # print serial output and events
+EMULATOR_SHARD=2/4 pnpm test                # the second quarter of the tests
 ```
+
+CI splits the tests across jobs with `$EMULATOR_SHARD`: each file's tests go
+round the shards in turn, so every shard gets about as much of each file. A
+test file imports `test` from `test/helpers.ts` (not from `node:test`) to be
+split.
 
 `$FIRMWARE_UF2` must sit in its build directory: the A/B bootloader's UF2
 (`ehymnboard_bootloader.uf2`), `firmware_version.txt`, both slots' OTA images
-(`ehymnboard_ota_image.bin` and `ehymnboard_b_ota_image.bin`), the bridge
-bundle (`ehymnboard_ota_bridge_bundle.bin`) and, for `migration.test.ts`,
-pico_fota_bootloader's UF2 (`lib/pico_fota_bootloader/`) are read from beside
-it.
+(`ehymnboard_ota_image.bin` and `ehymnboard_b_ota_image.bin`) and their
+bundle (`ehymnboard_ota_bundle.bin`) are read from beside it, and the ELFs of
+the firmware, of its slot B build (`ehymnboard_b.elf`) and of the A/B
+bootloader (`ehymnboard_bootloader.elf`), for the fast paths.
+
+An emulated board starts with WiFi networks in its config, as if set up over
+USB: `DEFAULT_CONFIG` (`src/device-config.ts`), whose `SSID_1` is the fake
+AP's. Its `config` option gives it others, or none (`null`), as on a board
+fresh from the factory.
 
 The emulator is TypeScript that Node runs directly (type stripping, so no
 build step and only erasable syntax). Its own checks, all run in CI:
@@ -40,9 +50,9 @@ pnpm run lint           # oxlint, type-aware rules via tsrs
 ```
 
 CI runs the tests against the firmware the `firmware` job builds (the
-`emulator` job in `.github/workflows/ci.yml`). The whole suite takes a few seconds:
-sleeps jump straight to the next timer alarm, so simulated time runs far
-faster than real time.
+`emulator` jobs in `.github/workflows/ci.yml`, one per shard). The whole suite
+takes minutes even with the fast paths, though sleeps jump straight to the
+next timer alarm, so simulated time runs far faster than real time.
 
 | Test file               | Covers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -53,14 +63,14 @@ faster than real time.
 | `server-errors.test.ts` | A connection closed mid-image, a wrong-size image, a reset connection, an unknown host                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `panels.test.ts`        | Each screen gets exactly Waveshare's documented full-update sequence with no controller faults, all three downloaded before any updates and then updating together; a panel stuck busy (as it's reset, or in its update, beside the others drawing) counts as one that didn't draw, switched off without a reboot, while the other screens still update; BUSY going high late isn't taken for the end of an update; a panel that misses an update is drawn again at once, and one that doesn't respond is reported as never drawn and tried again only when its own lines change (not on another screen's change, a reconnect or a reboot, nor when the image it got was newer than the state message, and an image without an ETag doesn't make it give up on the one it showed), its redraw failing to download being no reason to reboot |
 | `epaper.test.ts`        | The panel model on its own: RAM window and address counters, gate lines, BUSY, deep sleep, partial updates (display mode 2) and fault detection                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `partial.test.ts`       | Partial refresh with the state's `partial` option: full updates until the board knows what a panel shows, then partial ones from the image it keeps, every fifth and the nightly redraw full, full and partial never mixed in one round, a panel that failed to draw not making the others full, the screens a change updates partially updating together once all are downloaded, nothing redrawn when the option turns on or off, heap headroom with busy screens near the budget                                                                                                                                                                                                                                                                                                                                                         |
+| `partial.test.ts`       | Partial refresh with the state's `partial` option: full updates until the board knows what a panel shows, then partial ones from the image it keeps, every fifth and the nightly redraw full, full and partial never mixed in one round, a panel that failed to draw not making the others full, the screens a change updates partially updating together once all are downloaded, a partial update that ends far too soon caught though a panel started after it never gets busy, nothing redrawn when the option turns on or off, heap headroom with busy screens near the budget                                                                                                                                                                                                                                                         |
 | `tls.test.ts`           | TLS to the server by name (SNI) with ECDHE, sessions resumed for downloads, an RSA certificate, a certificate for another name or from an untrusted CA refused (and recovered from), a handshake that never finishes, heap headroom                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `recovery.test.ts`      | WiFi lost for good, the 3 minute reboot without a socket, rejoin with ETags kept in flash                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `backend.test.ts`       | Requests and the WebSocket forwarded to a real server: its answers shown, 304s, Host kept, framing passed through as sent, a refused connection                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `ota.test.ts`           | OTA updates through the A/B bootloader: installed into the other slot, committed once live, kept through a power cut, the next one back into slot A; rolled back after the trial boots, tried once more if it never reached the server, then skipped; tried again after a rollback when its trial fell in an outage, or when the old firmware can't get online either; rolled back at once when it can't make requests; a power cut during a trial boot; pushed over the socket; a failed check retried within 5 minutes; hourly checks; power cut mid-download; the bridge bundle is the signed images, sealed                                                                                                                                                                                                                             |
+| `ota.test.ts`           | OTA updates through the A/B bootloader: installed into the other slot, committed once live, kept through a power cut, the next one back into slot A; rolled back after the trial boots, tried once more if it never reached the server, then skipped; tried again after a rollback when its trial fell in an outage, or when the old firmware can't get online either; rolled back at once when it can't make requests; a power cut during a trial boot; pushed over the socket; a failed check retried within 5 minutes; hourly checks; power cut mid-download; the bundle to upload is the build's two signed images                                                                                                                                                                                                                      |
 | `ota-rejects.test.ts`   | OTA images refused or given up on (changed after signing, another key, unsigned, for or built for the other slot, another version, an older release, bad size, cut off, stalled, replaced) leave the board on its firmware, working; a refused image has the start of its slot erased                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `power-cuts.test.ts`    | A power cut during each boot record write of an update (the installer's, the bootloader's trial boot, the commit) leaves the board working, and on the update; a power cut while a rollback is noted neither redraws the panels nor rejects the next update                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `migration.test.ts`     | A board moves from pico_fota_bootloader to the A/B bootloader over the air once the new firmware is healthy, or is rolled back by pico_fota_bootloader if it isn't; a power cut during each of the move's flash writes (only those to flash's first sector stop the board)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `config.test.ts`        | The board's own config, set over USB: a fresh board joins a network set over USB without a reboot and keeps it, networks added, changed and removed, the server set over USB, its secret (made at boot if none) sent on its socket, bad commands refused, flash written only for changes, a power cut while saving keeps the last config, new firmware on trial not rebooted                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 ## Run the firmware interactively
 
@@ -100,8 +110,7 @@ node src/run.ts ../build/ehymnboard.uf2 --seconds 60   # simulated seconds
   takes the binaries out of the build's signed images for both slots and
   signs them again with the test key (`device/certs/test/`) under another
   version: `imagesFor(nextVersion("ota2"))`, or `bundleFor()` for an upload;
-  `imageFor()` takes other trailer fields too, and `sealImage()` makes an
-  image in the old AES format.
+  `imageFor()` takes other trailer fields too.
 - `board.cutPowerDuring(n, filter)` cuts the power part way through the nth
   flash erase or program `filter` picks, and powers the board back on.
 - `backend: "http://host:port"` (an option) sends the board's requests to a
@@ -149,8 +158,20 @@ The emulator's source is in `src/` and its tests are in `test/`.
   bootloader's UF2 from the same build (`ehymnboard_bootloader.uf2`) is
   flashed first (or another, with `bootloader:`), and OTA updates go through
   it just as on a board. When the firmware's `.elf` sits next to its `.uf2`, calls to
-  `cyw43_spi_transfer()` are answered directly (the fast path); otherwise, or
+  `cyw43_spi_transfer()` are answered directly (a fast path); otherwise, or
   with `pioBus: true`, PIO is stepped in lockstep with the CPU.
+- `fast-paths.ts` answers the functions most of the emulated time went to in
+  JavaScript, found by name in the ELFs beside the firmware's UF2: mbedTLS's
+  big-number multiply-accumulate and subtract, SHA-256 and ChaCha20 blocks,
+  the boot records' CRC-32, and the Pico SDK's `sleep_ms()`, `sleep_until()`
+  and `busy_wait_until()`, which move the clock on to the next alarm (taking
+  interrupts as they come) instead of setting an alarm and waiting for it.
+  Each does what the C does to the same memory and charges the cycles the
+  emulated code was measured to take, so simulated time runs as it did. A
+  fast path only takes a call whose code in flash is its ELF's, so other
+  code at the same address (another build in a slot) is emulated.
+  They make the suite several times faster; `fastPaths: false` turns them all
+  off.
 - `virtual-net.ts` is the LAN behind the AP: the router at 10.0.0.1 answers
   ARP, DHCP and DNS and serves HTTP on port 80 from a small TCP stack, and
   HTTPS on port 443, where it ends the board's TLS as Cloudflare's edge does.
@@ -171,7 +192,12 @@ The emulator's source is in `src/` and its tests are in `test/`.
   model the waveforms themselves, temperature or 4-level grey; its reset busy
   times aren't in the manual and are guesses.
 - Timing is approximate: instruction cycles are counted, but bus and flash
-  timing are not modeled, so this won't catch timing races.
+  timing are not modeled, so this won't catch timing races. The fast paths
+  charge their cycles all at once, at the end of the call, so an interrupt
+  during one comes when it returns.
+- The fast paths' functions aren't emulated, so a fault in them (or their
+  stack use) wouldn't show here: they are mbedTLS's and the Pico SDK's,
+  tested upstream, and the CRC, which the host tests check.
 - The unique board ID reads as zeros, and nothing types at the USB serial
   console.
 - rp2040js workarounds live in `board.ts`: its PIO timer, its watchdog

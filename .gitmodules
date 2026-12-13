@@ -1,3 +1,0 @@
-[submodule "device/lib/pico_fota_bootloader"]
-	path = device/lib/pico_fota_bootloader
-	url = https://github.com/JZimnol/pico_fota_bootloader

@@ -26,10 +26,6 @@
 // swapped for another of the same length and signed again, so it's the same
 // code reporting a different version. The server is sent both in one bundle
 // (ehymnboard_ota_bundle.bin).
-//
-// Boards from before signing took images AES-256-ECB encrypted instead, with
-// a trailer ending in a SHA-256 (sealImage()); the bridge bundle is the
-// signed images sealed that way.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -38,8 +34,6 @@ const PAGE_BYTES = 256;
 const TRAILER_BYTES = 256;
 const SIGNATURE_BYTES = 64;
 const VERSION_BYTES = 48;
-const SHA256_BYTES = 32;
-const AES_KEY_CHARS = 32;
 const SIGNED_MAGIC = Buffer.from("EHBSIG1\0");
 const BUNDLE_MAGIC = Buffer.from("EHBOTA2\0");
 
@@ -111,21 +105,6 @@ export function openImage(image: Uint8Array) {
     version: version.subarray(0, version.indexOf(0)).toString(),
     binary: image.slice(0, binaryBytes),
   };
-}
-
-function aes(key: Buffer, data: Uint8Array) {
-  const cipher = crypto.createCipheriv("aes-256-ecb", key, null);
-  cipher.setAutoPadding(false);
-  return new Uint8Array(Buffer.concat([cipher.update(data), cipher.final()]));
-}
-
-/** An image as boards from before signing take one (cmake/ota_image.py `seal`). */
-export function sealImage(image: Uint8Array, key: Buffer) {
-  const padded = pad(image);
-  const plain = new Uint8Array(padded.length + TRAILER_BYTES);
-  plain.set(padded);
-  plain.set(crypto.createHash("sha256").update(padded).digest(), plain.length - SHA256_BYTES);
-  return aes(Buffer.from(key.toString().padEnd(AES_KEY_CHARS, "x")), plain);
 }
 
 export function bundle(imageA: Uint8Array, imageB: Uint8Array) {

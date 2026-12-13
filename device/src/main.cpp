@@ -39,6 +39,7 @@
 #include "ws_connection.h"
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <optional>
 #include <stdio.h>
 #include <string>
@@ -93,9 +94,10 @@ struct Screens
     uint64_t retry_at_ms = 0;
     // Since when downloads have kept failing, if they have
     std::optional<uint64_t> failing_since_ms;
-    // Whether each panel didn't draw its last new image and is being drawn
-    // again at once
-    std::array<bool, SCREEN_COUNT> drawing_again{};
+    // For each panel that didn't draw its last new image and is being drawn
+    // again at once, the image the server wanted then: a newer one the lines
+    // change to meanwhile gets two goes of its own
+    std::array<std::optional<std::string>, SCREEN_COUNT> drawing_again{};
 };
 
 // The panels, the socket to the server, and what the server last offered
@@ -304,7 +306,7 @@ static void now_shows(Screens &screens, std::size_t i, const std::string &etag, 
     {
         screens.redraw.at(i) = false;
     }
-    screens.drawing_again.at(i) = false;
+    screens.drawing_again.at(i).reset();
     results.answered = true;
     // The server's answer is current: a 304 means the state message was older
     // than the image, and an image without a usable ETag mustn't be downloaded
@@ -344,6 +346,9 @@ static void load_screen(Screens &screens, const Round &round, std::size_t i, Rou
     }
 
     printf(redraw ? "Redrawing screen %d\n" : "New image for screen %d\n", screen_id);
+    // The download may have taken most of a minute, and resetting and loading
+    // the panel take seconds more
+    long_watchdog_update();
     const auto packed = fetched_image();
     auto &panel = *screens.panels.at(i);
     const auto old = round.partial ? screens.images.for_partial(i) : std::nullopt;
@@ -440,6 +445,10 @@ static void draw_loaded(Screens &screens, RoundResults &results)
             loaded.off = true;
         }
     }
+    // For the same reason, the panels already updating are watched while each
+    // update starts, and after: a panel that never gets busy takes 100 ms to
+    // give up on, long enough to pass for a whole partial update
+    const std::function<void()> watch = [&screens, &results] { poll_updates(screens, results); };
     for (std::size_t i = 0; i < SCREEN_COUNT; i++)
     {
         auto &loaded = results.loaded.at(i);
@@ -447,13 +456,12 @@ static void draw_loaded(Screens &screens, RoundResults &results)
         {
             continue;
         }
-        loaded.started = screens.panels.at(i)->startUpdate();
+        loaded.started = screens.panels.at(i)->startUpdate(watch);
         if (!loaded.started)
         {
             screens.panels.at(i)->shutdown();
         }
-        // For the same reason: a panel that never gets busy takes a while
-        poll_updates(screens, results);
+        watch();
     }
 
     // Each panel ends its update, or is found stuck, within 30 s
@@ -496,10 +504,10 @@ static void note_undrawn(Screens &screens, std::size_t i, RoundResults &results)
     const auto &loaded = results.loaded.at(i);
     screens.images.forget(i);
     results.answered = true;
-    if (!screens.drawing_again.at(i))
+    if (screens.drawing_again.at(i) != loaded.wanted)
     {
         printf("Screen %d didn't draw its image, trying again with a full update\n", screen_id);
-        screens.drawing_again.at(i) = true;
+        screens.drawing_again.at(i) = loaded.wanted;
         if (!screens.shown.at(i).empty())
         {
             screens.shown.at(i).clear();
@@ -508,7 +516,7 @@ static void note_undrawn(Screens &screens, std::size_t i, RoundResults &results)
         return;
     }
     printf("Screen %d didn't draw its image again: what it shows is unknown\n", screen_id);
-    screens.drawing_again.at(i) = false;
+    screens.drawing_again.at(i).reset();
     const auto gave_up = loaded.has_etag ? gave_up_on(loaded.etag) : std::string();
     // A panel that failed the same way before has nothing new to save
     if (!screens.shown.at(i).empty() || screens.gave_up.at(i) != gave_up)
@@ -580,7 +588,7 @@ static bool update_screens(Board &board)
             if (!needs_drawing(screens, i))
             {
                 // A failed draw it no longer needs doesn't make its next a second go
-                screens.drawing_again.at(i) = false;
+                screens.drawing_again.at(i).reset();
             }
             continue;
         }
@@ -728,7 +736,7 @@ int main()
 
     // Before anything talks to the server or takes a console command
     config_load();
-    config_seed(build_networks());
+    config_make_secret();
 
     if (!flash_saved_state->is_valid())
     {

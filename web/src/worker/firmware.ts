@@ -3,11 +3,10 @@
 // linked to run from each; the build's ehymnboard_ota_bundle.bin): an 8-byte
 // magic, each image's length (little-endian 32-bit), then image A and image B.
 // A board asks for the image for the slot it isn't running from
-// (`/firmware/image?slot=a|b`); one on pico_fota_bootloader doesn't say, and
-// gets slot A's, the only one it can run. A single image, from a build
-// before the A/B bootloader, is only for those boards: firmware that expects
-// pico_fota_bootloader mustn't run on a board on the A/B bootloader (it reads
-// and writes that bootloader's flags where the boot record now is).
+// (`/firmware/image?slot=a|b`). A single image is refused: firmware built for
+// pico_fota_bootloader, which boards ran before the A/B bootloader, mustn't
+// run on a board on it (it reads and writes that bootloader's flags where the
+// boot record now is).
 
 // Must match the device: images are written to flash in 256-byte pages and a
 // slot is 1000 KB
@@ -27,10 +26,10 @@ function isBundle(data: Bytes) {
   return data.length >= BUNDLE_HEADER_SIZE && BUNDLE_MAGIC.every((byte, i) => data[i] === byte);
 }
 
-/** The images in an upload: [A, B], or [A] for a single image. */
+/** The images in an upload, [A, B], or why it isn't a bundle of them. */
 function splitImages(data: Bytes): Bytes[] | string {
   if (!isBundle(data)) {
-    return [data];
+    return "It isn't a bundle of both slots' images (ehymnboard_ota_bundle.bin)";
   }
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const lengthA = view.getUint32(BUNDLE_MAGIC.length, true);
@@ -64,15 +63,19 @@ export function uploadError(data: Bytes): string | null {
   return null;
 }
 
+/** The slot a board asked for (`a` or `b`), or null if it named neither. */
+export function parseSlot(slot: string | undefined): Slot | null {
+  return slot === "a" || slot === "b" ? slot : null;
+}
+
 /**
- * The image to send a board that asked for `slot` (any other value is slot
- * A), from a valid upload; null if the upload has none for it (a single
- * image has none for a board that names a slot). A buffer of its own, not a
- * view: workerd sends a view as a stream, with no Content-Length.
+ * The image for `slot` from a valid upload; null if it isn't one. A buffer of
+ * its own, not a view: workerd sends a view as a stream, with no
+ * Content-Length.
  */
-export function slotImage(upload: Bytes, slot: string | undefined): ArrayBuffer | null {
+export function slotImage(upload: Bytes, slot: Slot): ArrayBuffer | null {
   const images = splitImages(upload);
-  if (typeof images === "string" || (images.length === 1 && slot !== undefined)) {
+  if (typeof images === "string") {
     return null;
   }
   return (slot === "b" ? images[1] : images[0])?.slice().buffer ?? null;
@@ -139,12 +142,11 @@ export function signedImage(image: Bytes): SignedImage | string {
 
 /**
  * The release number of a bundle's slot A image, if it's a signed image (its
- * signature unchecked): firmware from before signing, the bridge's included,
- * has none.
+ * signature unchecked): firmware from before signing has none.
  */
 export function bundleRelease(upload: Bytes): number | null {
   const images = splitImages(upload);
-  const fields = typeof images === "string" || images.length !== 2 ? null : images[0];
+  const fields = typeof images === "string" ? null : images[0];
   const signed = fields ? signedImage(fields) : null;
   return signed && typeof signed !== "string" ? signed.release : null;
 }
@@ -169,10 +171,13 @@ export async function releaseError(
   version: string,
   key: CryptoKey,
 ): Promise<string | null> {
-  const error = uploadError(bundle);
   const images = splitImages(bundle);
-  if (error || typeof images === "string" || images.length !== 2) {
-    return error ?? "It isn't a bundle of both slots' images";
+  if (typeof images === "string") {
+    return images;
+  }
+  const error = uploadError(bundle);
+  if (error !== null) {
+    return error;
   }
   const signed: SignedImage[] = [];
   for (const [slot, image] of images.entries()) {
