@@ -272,8 +272,8 @@ importers:
         specifier: ^1.7.30
         version: 1.7.30(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))
       hono:
-        specifier: ^4.13.23
-        version: 4.13.23
+        specifier: ^5.0.3
+        version: 5.0.3
       opentype.js:
         specifier: ^2.0.1
         version: 2.0.1
@@ -1698,9 +1698,9 @@ packages:
     resolution: {integrity: sha512-T2UbfbBEF32wiepXIsMlTW9+dDYC6wMh/t/vYA4tuOMKqWz/n3vr1NFSxQiyP+zk2mXsoMA/i/7qV6LKut1t1A==}
     engines: {node: '>= 0.4'}
 
-  hono@4.13.23:
-    resolution: {integrity: sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg==}
-    engines: {node: '>=16.9.0'}
+  hono@5.0.3:
+    resolution: {integrity: sha512-2xMH6gh8+aX9cAOtx+IflNZIwEHP5tvs7ENACWW07kyAIAdSqKl3XkfcTvZLfIgmAuPvhOSVcCW6toMOMpHANw==}
+    engines: {node: '>=22.12.0'}
 
   humanize-ms@1.2.1:
     resolution: {integrity: sha512-Fl70vYtsAFb/C06PTS9dZBo7ihau+Tu/DNCk/OyHhea07S+aeMWpFFkUaXRa8fI+ScZbEI8dfSxwY7gxZ9SAVQ==}
@@ -3137,7 +3137,7 @@ snapshots:
     dependencies:
       function-bind: 1.1.2
 
-  hono@4.13.23: {}
+  hono@5.0.3: {}
 
   humanize-ms@1.2.1:
     dependencies:
