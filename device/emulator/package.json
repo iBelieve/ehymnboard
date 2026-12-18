@@ -9,7 +9,7 @@
     "lint": "oxlint"
   },
   "dependencies": {
-    "rp2040js": "1.4.3"
+    "rp2040js": "1.4.4"
   },
   "devDependencies": {
     "@types/node": "catalog:",
