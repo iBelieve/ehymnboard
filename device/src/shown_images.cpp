@@ -224,10 +224,15 @@ const std::vector<uint8_t> *ShownImages::for_partial(std::size_t screen) const
     return &*shown.packed;
 }
 
-void ShownImages::drawn(std::size_t screen, const uint8_t *image, std::size_t size, bool partial)
+void ShownImages::drawn(std::size_t screen, bool partial)
 {
     auto &shown = screens_.at(screen);
     shown.partials = partial ? shown.partials + 1 : 0;
+}
+
+void ShownImages::loaded(std::size_t screen, const uint8_t *image, std::size_t size)
+{
+    auto &shown = screens_.at(screen);
     // Freed first, so the old and new images are never both held
     shown.packed.reset();
     shown.packed = pack_pixel_runs(image, size, BUDGET_BYTES - packed_bytes());

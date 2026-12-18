@@ -142,7 +142,8 @@ static void draw_all_fully(ShownImages &shown, const std::vector<uint8_t> &image
 {
     for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
     {
-        shown.drawn(screen, image.data(), image.size(), false);
+        shown.loaded(screen, image.data(), image.size());
+        shown.drawn(screen, false);
     }
 }
 
@@ -156,7 +157,8 @@ TEST(ShownImages, KeepsWhatAPanelShowsForItsNextPartialUpdate)
 {
     ShownImages shown;
     const auto image = panel_with_bars(2);
-    shown.drawn(1, image.data(), image.size(), false);
+    shown.loaded(1, image.data(), image.size());
+    shown.drawn(1, false);
     ASSERT_NE(shown.for_partial(1), nullptr);
     EXPECT_EQ(shown.for_partial(0), nullptr);
     bool ok = false;
@@ -169,15 +171,18 @@ TEST(ShownImages, MakesEveryFifthUpdateAFullOne)
 {
     ShownImages shown;
     const auto image = panel_with_bars(1);
-    shown.drawn(0, image.data(), image.size(), false);
+    shown.loaded(0, image.data(), image.size());
+    shown.drawn(0, false);
     for (int i = 0; i < ShownImages::PARTIALS_BEFORE_FULL; i++)
     {
         ASSERT_NE(shown.for_partial(0), nullptr) << "partial update " << i + 1;
-        shown.drawn(0, image.data(), image.size(), true);
+        shown.loaded(0, image.data(), image.size());
+        shown.drawn(0, true);
     }
     EXPECT_EQ(shown.for_partial(0), nullptr);
     // The full update starts the count again
-    shown.drawn(0, image.data(), image.size(), false);
+    shown.loaded(0, image.data(), image.size());
+    shown.drawn(0, false);
     EXPECT_NE(shown.for_partial(0), nullptr);
 }
 
@@ -192,7 +197,8 @@ TEST(ShownImages, DropsAnImageThatDoesntFitBesideTheOthers)
     }
     for (std::size_t screen = 0; screen < SCREEN_COUNT; screen++)
     {
-        shown.drawn(screen, busy.data(), busy.size(), false);
+        shown.loaded(screen, busy.data(), busy.size());
+        shown.drawn(screen, false);
     }
     EXPECT_NE(shown.for_partial(0), nullptr);
     EXPECT_NE(shown.for_partial(1), nullptr);
@@ -200,7 +206,8 @@ TEST(ShownImages, DropsAnImageThatDoesntFitBesideTheOthers)
     EXPECT_LE(shown.packed_bytes(), ShownImages::BUDGET_BYTES);
 
     // A panel's own old image doesn't count against its new one
-    shown.drawn(1, busy.data(), busy.size(), false);
+    shown.loaded(1, busy.data(), busy.size());
+    shown.drawn(1, false);
     EXPECT_NE(shown.for_partial(1), nullptr);
 }
 

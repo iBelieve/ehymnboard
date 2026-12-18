@@ -30,8 +30,11 @@ import { Emulator } from "../src/emulator.ts";
 
 const HERE = import.meta.dirname;
 const AGENT = "ehymnboard";
-// Simulated time for the whole run (about 30 minutes for sections 1-7)
-const RUN_MS = 3 * 60 * 60 * 1000;
+// Simulated time for the whole run. The board's clock runs on while it waits
+// for the fuzzingserver's deliberate pauses (cases 6.4.x and others), so
+// sections 1-7 take about 2.5 hours of it, near the 3 hours this once was:
+// hangs are caught by CASE_TIMEOUT_MS in real time instead
+const RUN_MS = 24 * 60 * 60 * 1000;
 // Real time a single case may take before the run is called stuck
 const CASE_TIMEOUT_MS = 60_000;
 
