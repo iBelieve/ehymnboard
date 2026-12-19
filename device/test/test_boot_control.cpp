@@ -38,6 +38,16 @@ Record confirmed(uint8_t active)
     return record;
 }
 
+/** A decision that rolls back to `slot` and confirms it there. */
+void expect_rollback_to(const Decision &decision, uint8_t slot)
+{
+    EXPECT_EQ(decision.slot, slot);
+    ASSERT_TRUE(decision.write.has_value());
+    EXPECT_EQ(decision.write->active, slot);
+    EXPECT_EQ(decision.write->state, State::CONFIRMED);
+    EXPECT_TRUE(decision.write->rolled_back);
+}
+
 rc::Gen<Record> any_header()
 {
     return rc::gen::apply(
@@ -208,12 +218,7 @@ TEST(BootControl, AConfirmedSlotStartsWithoutWriting)
 
 TEST(BootControl, ABrokenConfirmedImageFallsBackToTheOtherSlot)
 {
-    const auto decision = boot::decide(confirmed(SLOT_B), {true, false});
-    EXPECT_EQ(decision.slot, SLOT_A);
-    ASSERT_TRUE(decision.write.has_value());
-    EXPECT_EQ(decision.write->active, SLOT_A);
-    EXPECT_EQ(decision.write->state, State::CONFIRMED);
-    EXPECT_TRUE(decision.write->rolled_back);
+    expect_rollback_to(boot::decide(confirmed(SLOT_B), {true, false}), SLOT_A);
 }
 
 TEST(BootControl, WithBothImagesBrokenTheConfirmedSlotStillStarts)
@@ -236,12 +241,8 @@ TEST(BootControl, ATrialBootUsesUpATryUnderTheWatchdog)
 TEST(BootControl, ATrialWithNoTriesLeftRollsBack)
 {
     const auto decision = boot::decide(trial(SLOT_B, 0), {true, true});
-    EXPECT_EQ(decision.slot, SLOT_A);
     EXPECT_FALSE(decision.watchdog);
-    ASSERT_TRUE(decision.write.has_value());
-    EXPECT_EQ(decision.write->active, SLOT_A);
-    EXPECT_EQ(decision.write->state, State::CONFIRMED);
-    EXPECT_TRUE(decision.write->rolled_back);
+    expect_rollback_to(decision, SLOT_A);
     // The failed image stays described, for a check on the next boot
     EXPECT_EQ(decision.write->images, trial(SLOT_B, 0).images);
 }

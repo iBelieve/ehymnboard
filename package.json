@@ -12,9 +12,9 @@
   },
   "packageManager": "pnpm@12.21.0",
   "devDependencies": {
-    "jscpd": "5.4.3",
-    "latest-or-bust": "0.2.0",
+    "jscpd": "5.4.4",
+    "latest-or-bust": "0.3.0",
     "oxlint": "catalog:",
-    "prettier": "3.10.2"
+    "prettier": "3.10.3"
   }
 }

@@ -141,6 +141,15 @@ async function makeOutdated(
 }
 
 /** Lets the object's waitUntil'd work (healthcheck pings) finish. */
+/** Tells the server what the board shows, and reads back what it recorded. */
+async function reportShown(board: Board, etags: string[]): Promise<unknown> {
+  board.ws.send(`shown ${etags.join(" ")}`);
+  // A ping round trip orders it after the message
+  await board.ask("ping");
+  await runInDurableObject(env.HYMN_BOARD.getByName("main"), () => undefined);
+  return JSON.parse(device(await state())!.shown_etags!);
+}
+
 async function settle() {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
@@ -251,20 +260,13 @@ describe("GET /ws", () => {
   test("records what the board shows", async () => {
     const board = await connect();
     const etags = STATE.exec(await board.next(0))!.slice(1, 4);
-    board.ws.send(`shown ${etags.join(" ")}`);
-    // A ping round trip orders it after the message
-    await board.ask("ping");
-    await runInDurableObject(env.HYMN_BOARD.getByName("main"), () => undefined);
-    expect(JSON.parse(device(await state())!.shown_etags!)).toEqual(etags);
+    expect(await reportShown(board, etags)).toEqual(etags);
   });
 
   test("takes any etag the firmware counts as safe", async () => {
     const board = await connect();
     await board.next(0);
-    board.ws.send("shown a.b c_d -");
-    await board.ask("ping");
-    await runInDurableObject(env.HYMN_BOARD.getByName("main"), () => undefined);
-    expect(JSON.parse(device(await state())!.shown_etags!)).toEqual(["a.b", "c_d", "-"]);
+    expect(await reportShown(board, ["a.b", "c_d", "-"])).toEqual(["a.b", "c_d", "-"]);
   });
 
   test("a newer socket from the same board replaces the old one", async () => {
