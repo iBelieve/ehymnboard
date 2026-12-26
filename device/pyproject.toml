@@ -11,9 +11,9 @@ dependencies = [
 [dependency-groups]
 dev = [
     "clang-format>=23.1.8",
-    "clang-tidy>=23.1.7",
+    "clang-tidy>=23.1.8",
     "gcovr>=8.9",
-    "lizard>=1.26.1",
+    "lizard>=1.26.2",
     "pycryptodome>=4.8.0",
     "pytest>=9.2.0",
     "ruff>=0.17.8",
