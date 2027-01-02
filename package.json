@@ -12,8 +12,8 @@
   },
   "packageManager": "pnpm@12.21.0",
   "devDependencies": {
-    "jscpd": "5.4.4",
-    "latest-or-bust": "0.3.0",
+    "jscpd": "5.5.0",
+    "latest-or-bust": "0.4.0",
     "oxlint": "catalog:",
     "prettier": "3.10.3"
   }
